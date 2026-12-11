@@ -10,6 +10,10 @@ on:
 permissions:
   contents: write
 
+env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: "utf-8"
+
 jobs:
   build-windows-exe:
     runs-on: windows-latest
@@ -27,8 +31,8 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
-          python -m pip install numpy scipy pillow pyinstaller
-          if ($LASTEXITCODE -ne 0) { throw "Lỗi cài đặt thư viện Python." }
+          python -m pip install numpy scipy pillow pyinstaller pyinstaller-hooks-contrib
+          if ($LASTEXITCODE -ne 0) { throw "Failed to install Python dependencies." }
 
       - name: Download standalone static FFmpeg & FFprobe (Win64)
         shell: pwsh
@@ -47,19 +51,19 @@ jobs:
           $downloaded = $false
           foreach ($u in $urls) {
             try {
-              Write-Host "Đang tải FFmpeg từ: $u"
+              Write-Host "Downloading FFmpeg from: $u"
               Invoke-WebRequest -Uri $u -OutFile $zipPath
               if ((Test-Path $zipPath) -and ((Get-Item $zipPath).Length -gt 20MB)) {
                 $downloaded = $true
                 break
               }
             } catch {
-              Write-Warning "Nguồn tải bận, đang chuyển sang nguồn dự phòng..."
+              Write-Warning "Primary mirror busy, trying backup mirror..."
             }
           }
 
           if (-not $downloaded) {
-            throw "Không thể tải gói FFmpeg Win64."
+            throw "Failed to download FFmpeg Win64 package."
           }
 
           Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
@@ -69,7 +73,7 @@ jobs:
             Where-Object { $_.Length -gt 10MB } | Select-Object -First 1
 
           if (-not $ffmpegExe -or -not $ffprobeExe) {
-            throw "Không tìm thấy ffmpeg.exe hoặc ffprobe.exe độc lập trong gói giải nén."
+            throw "Could not find ffmpeg.exe or ffprobe.exe in extracted archive."
           }
 
           Copy-Item $ffmpegExe.FullName "ffmpeg_bin\ffmpeg.exe" -Force
@@ -80,6 +84,7 @@ jobs:
       - name: Generate Studio Icon & Compile Standalone EXE
         shell: pwsh
         run: |
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
           $pyCode = @'
           import os
           import sys
@@ -88,7 +93,12 @@ jobs:
           from pathlib import Path
           from PIL import Image, ImageDraw
 
-          # 1. Tạo icon sóng âm cho file .exe trên Windows
+          if hasattr(sys.stdout, "reconfigure"):
+              sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+          if hasattr(sys.stderr, "reconfigure"):
+              sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
+          # 1. Generate studio waveform icon (.ico)
           ico_path = Path("app_icon.ico")
           img = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
           draw = ImageDraw.Draw(img)
@@ -106,7 +116,7 @@ jobs:
           draw.ellipse([lock_x - 8, 24, lock_x + 8, 40], fill=(74, 222, 128, 255))
           img.save(ico_path, format="ICO", sizes=[(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
 
-          # 2. Tìm file mã nguồn chính trong kho lưu trữ
+          # 2. Locate main Python source file
           src = Path("audiosync_resolve.py")
           if not src.is_file():
               excluded = {"_ci_build.py", "_standalone_entry.py", "build_exe.py"}
@@ -114,12 +124,12 @@ jobs:
               if len(candidates) == 1:
                   src = candidates[0]
               else:
-                  raise FileNotFoundError("Không tìm thấy file audiosync_resolve.py ở thư mục gốc!")
+                  raise FileNotFoundError("Cannot find audiosync_resolve.py in repository root!")
 
-          print(f"Đang biên dịch từ file mã nguồn: {src}")
+          print(f"Compiling standalone EXE from source: {src}")
           code = src.read_text(encoding="utf-8-sig")
 
-          # 3. Tự động kiểm tra bộ định tuyến FFmpeg nội bộ
+          # 3. Ensure internal FFmpeg binary resolver is present
           if "_resolve_bundled_bin" not in code:
               helper = textwrap.dedent('''
                   def _resolve_bundled_bin(name: str) -> str:
@@ -147,7 +157,7 @@ jobs:
           entry = Path("_standalone_entry.py")
           entry.write_text(code, encoding="utf-8")
 
-          # 4. Biên dịch file EXE độc lập (nhúng sẵn FFmpeg + FFprobe + Icon)
+          # 4. Run PyInstaller with bundled FFmpeg + FFprobe + Studio Icon
           ffmpeg_exe = Path("ffmpeg_bin/ffmpeg.exe").resolve()
           ffprobe_exe = Path("ffmpeg_bin/ffprobe.exe").resolve()
           sep = os.pathsep
@@ -164,7 +174,6 @@ jobs:
               "--add-binary", f"{ffmpeg_exe}{sep}.",
               "--add-binary", f"{ffprobe_exe}{sep}.",
               "--exclude-module", "matplotlib",
-              "--exclude-module", "PIL",
               "--exclude-module", "pandas",
               "--exclude-module", "pytest",
               str(entry),
@@ -173,14 +182,14 @@ jobs:
 
           exe_out = Path("dist/AudioSync_Resolve_Pro.exe")
           if not exe_out.is_file() or exe_out.stat().st_size < 25 * 1024 * 1024:
-              raise RuntimeError("File EXE xuất ra không hợp lệ hoặc thiếu FFmpeg!")
+              raise RuntimeError("Output EXE is missing or incomplete!")
 
           size_mb = exe_out.stat().st_size / (1024 * 1024)
-          print(f"ĐÓNG GÓI HOÀN TẤT: {exe_out} ({size_mb:.1f} MB)")
+          print(f"BUILD SUCCESS: {exe_out} ({size_mb:.1f} MB)")
           '@
           [System.IO.File]::WriteAllText("$PWD\_ci_build.py", $pyCode, [System.Text.UTF8Encoding]::new($false))
-          python _ci_build.py
-          if ($LASTEXITCODE -ne 0) { throw "Quá trình đóng gói PyInstaller gặp lỗi (Exit code: $LASTEXITCODE)" }
+          python -X utf8 _ci_build.py
+          if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed with exit code $LASTEXITCODE" }
 
       - name: Upload EXE to Actions Artifacts
         uses: actions/upload-artifact@v4
@@ -203,4 +212,4 @@ jobs:
           gh release create $tag "dist/AudioSync_Resolve_Pro.exe" `
             --target $env:GITHUB_SHA `
             --title "AudioSync Pro Dual-NLE ($tag) - Resolve & Premiere" `
-            --notes "Bản Windows 64-bit chạy trực tiếp hỗ trợ cả Adobe Premiere Pro và DaVinci Resolve (nhúng sẵn FFmpeg + FFprobe, bù Clock Drift, tự phân tầng Track & Mute Scratch Audio)."
+            --notes "Standalone Windows 64-bit EXE for Adobe Premiere Pro and DaVinci Resolve (bundled FFmpeg + FFprobe, Clock Drift Fix, Auto Track Sort & Scratch Mute)."

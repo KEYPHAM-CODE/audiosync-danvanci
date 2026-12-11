@@ -20,10 +20,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Python 3.11 (64-bit + Tcl/Tk)
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
@@ -81,13 +81,14 @@ jobs:
           .\ffmpeg_bin\ffmpeg.exe -version
           .\ffmpeg_bin\ffprobe.exe -version
 
-      - name: Generate Studio Icon & Compile Standalone Bento EXE
+      - name: Generate Studio Icon & Compile Standalone EXE
         shell: pwsh
         run: |
           [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
           $pyCode = @'
           import os
           import sys
+          import textwrap
           import subprocess
           from pathlib import Path
           from PIL import Image, ImageDraw
@@ -125,7 +126,36 @@ jobs:
               else:
                   raise FileNotFoundError("Cannot find audiosync_resolve.py in repository root!")
 
-          print(f"Compiling Bento Studio EXE from: {src}")
+          print(f"Compiling standalone EXE from: {src}")
+          code = src.read_text(encoding="utf-8-sig")
+
+          if "_resolve_bundled_bin" not in code:
+              helper = textwrap.dedent('''
+                  def _resolve_bundled_bin(name: str) -> str:
+                      exe = f"{name}.exe" if sys.platform == "win32" else name
+                      if hasattr(sys, "_MEIPASS"):
+                          p = Path(sys._MEIPASS) / exe
+                          if p.is_file():
+                              return str(p)
+                      beside = Path(sys.executable).resolve().parent / exe
+                      if beside.is_file():
+                          return str(beside)
+                      return name
+
+                  FFMPEG_BIN = _resolve_bundled_bin("ffmpeg")
+                  FFPROBE_BIN = _resolve_bundled_bin("ffprobe")
+              ''')
+              anchor = 'WIN_NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0'
+              if anchor in code:
+                  code = code.replace(anchor, anchor + "\n" + helper, 1)
+              else:
+                  code = helper + "\n" + code
+              code = code.replace('"ffprobe", "-v"', 'FFPROBE_BIN, "-v"')
+              code = code.replace('"ffmpeg", "-v"', 'FFMPEG_BIN, "-v"')
+
+          entry = Path("_standalone_entry.py")
+          entry.write_text(code, encoding="utf-8")
+
           ffmpeg_exe = Path("ffmpeg_bin/ffmpeg.exe").resolve()
           ffprobe_exe = Path("ffmpeg_bin/ffprobe.exe").resolve()
           sep = os.pathsep
@@ -146,7 +176,7 @@ jobs:
               "--exclude-module", "matplotlib",
               "--exclude-module", "pandas",
               "--exclude-module", "pytest",
-              str(src),
+              str(entry),
           ]
           subprocess.run(cmd, check=True)
 
@@ -162,12 +192,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed with exit code $LASTEXITCODE" }
 
       - name: Upload EXE to Actions Artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: AudioSync_Resolve_Pro_Bento_Win64
+          name: AudioSync_Resolve_Pro_Win64
           path: dist/AudioSync_Resolve_Pro.exe
           if-no-files-found: error
           retention-days: 90
+          overwrite: true
 
       - name: Publish direct EXE to GitHub Releases
         shell: pwsh
@@ -182,4 +213,4 @@ jobs:
           gh release create $tag "dist/AudioSync_Resolve_Pro.exe" `
             --target $env:GITHUB_SHA `
             --title "AudioSync Pro Bento Studio ($tag) - Resolve & Premiere" `
-            --notes "Bento Dark Studio UI + Interactive Mini-Timeline Windows 64-bit EXE (Drag & Drop, Dual-NLE Premiere + Resolve, Clock Drift Fix, Auto Track Sort & Scratch Mute)."
+            --notes "Standalone Windows 64-bit EXE built on Node.js 24 actions (DaVinci Resolve + Premiere Pro)."

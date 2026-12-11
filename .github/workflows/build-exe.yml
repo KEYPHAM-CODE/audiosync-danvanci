@@ -1,0 +1,206 @@
+name: Build AudioSync Pro EXE (Resolve + Premiere)
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-exe:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11 (64-bit + Tcl/Tk)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Python build dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install numpy scipy pillow pyinstaller
+          if ($LASTEXITCODE -ne 0) { throw "Lỗi cài đặt thư viện Python." }
+
+      - name: Download standalone static FFmpeg & FFprobe (Win64)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ProgressPreference = "SilentlyContinue"
+          New-Item -ItemType Directory -Force -Path "ffmpeg_bin" | Out-Null
+          $zipPath = "$env:RUNNER_TEMP\ffmpeg_win64.zip"
+          $extractDir = "$env:RUNNER_TEMP\ffmpeg_extracted"
+
+          $urls = @(
+            "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
+            "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
+          )
+
+          $downloaded = $false
+          foreach ($u in $urls) {
+            try {
+              Write-Host "Đang tải FFmpeg từ: $u"
+              Invoke-WebRequest -Uri $u -OutFile $zipPath
+              if ((Test-Path $zipPath) -and ((Get-Item $zipPath).Length -gt 20MB)) {
+                $downloaded = $true
+                break
+              }
+            } catch {
+              Write-Warning "Nguồn tải bận, đang chuyển sang nguồn dự phòng..."
+            }
+          }
+
+          if (-not $downloaded) {
+            throw "Không thể tải gói FFmpeg Win64."
+          }
+
+          Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+          $ffmpegExe = Get-ChildItem -Path $extractDir -Recurse -Filter "ffmpeg.exe" |
+            Where-Object { $_.Length -gt 10MB } | Select-Object -First 1
+          $ffprobeExe = Get-ChildItem -Path $extractDir -Recurse -Filter "ffprobe.exe" |
+            Where-Object { $_.Length -gt 10MB } | Select-Object -First 1
+
+          if (-not $ffmpegExe -or -not $ffprobeExe) {
+            throw "Không tìm thấy ffmpeg.exe hoặc ffprobe.exe độc lập trong gói giải nén."
+          }
+
+          Copy-Item $ffmpegExe.FullName "ffmpeg_bin\ffmpeg.exe" -Force
+          Copy-Item $ffprobeExe.FullName "ffmpeg_bin\ffprobe.exe" -Force
+          .\ffmpeg_bin\ffmpeg.exe -version
+          .\ffmpeg_bin\ffprobe.exe -version
+
+      - name: Generate Studio Icon & Compile Standalone EXE
+        shell: pwsh
+        run: |
+          $pyCode = @'
+          import os
+          import sys
+          import textwrap
+          import subprocess
+          from pathlib import Path
+          from PIL import Image, ImageDraw
+
+          # 1. Tạo icon sóng âm cho file .exe trên Windows
+          ico_path = Path("app_icon.ico")
+          img = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
+          draw = ImageDraw.Draw(img)
+          draw.rounded_rectangle([8, 8, 248, 248], radius=52, fill=(18, 22, 31, 255), outline=(56, 189, 248, 220), width=6)
+          draw.rounded_rectangle([20, 20, 236, 236], radius=42, fill=(24, 30, 42, 255))
+          mid_y = 128
+          draw.line([(34, mid_y), (222, mid_y)], fill=(71, 85, 105, 180), width=3)
+          bars = [18, 36, 62, 44, 82, 54, 28, 70, 92, 58, 34, 66, 42, 22]
+          for idx, h in enumerate(bars):
+              x = 42 + idx * 13
+              draw.rounded_rectangle([x - 3, mid_y - h, x + 3, mid_y - 3], radius=3, fill=(34, 211, 238, 255))
+              draw.rounded_rectangle([x - 3, mid_y + 3, x + 3, mid_y + int(h * 0.88)], radius=3, fill=(251, 146, 60, 255))
+          lock_x = 42 + 8 * 13
+          draw.line([(lock_x, 26), (lock_x, 230)], fill=(74, 222, 128, 240), width=4)
+          draw.ellipse([lock_x - 8, 24, lock_x + 8, 40], fill=(74, 222, 128, 255))
+          img.save(ico_path, format="ICO", sizes=[(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+
+          # 2. Tìm file mã nguồn chính trong kho lưu trữ
+          src = Path("audiosync_resolve.py")
+          if not src.is_file():
+              excluded = {"_ci_build.py", "_standalone_entry.py", "build_exe.py"}
+              candidates = [p for p in Path(".").glob("*.py") if p.name not in excluded and not p.name.startswith("_")]
+              if len(candidates) == 1:
+                  src = candidates[0]
+              else:
+                  raise FileNotFoundError("Không tìm thấy file audiosync_resolve.py ở thư mục gốc!")
+
+          print(f"Đang biên dịch từ file mã nguồn: {src}")
+          code = src.read_text(encoding="utf-8-sig")
+
+          # 3. Tự động kiểm tra bộ định tuyến FFmpeg nội bộ
+          if "_resolve_bundled_bin" not in code:
+              helper = textwrap.dedent('''
+                  def _resolve_bundled_bin(name: str) -> str:
+                      exe = f"{name}.exe" if sys.platform == "win32" else name
+                      if hasattr(sys, "_MEIPASS"):
+                          p = Path(sys._MEIPASS) / exe
+                          if p.is_file():
+                              return str(p)
+                      beside = Path(sys.executable).resolve().parent / exe
+                      if beside.is_file():
+                          return str(beside)
+                      return name
+
+                  FFMPEG_BIN = _resolve_bundled_bin("ffmpeg")
+                  FFPROBE_BIN = _resolve_bundled_bin("ffprobe")
+              ''')
+              anchor = 'WIN_NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0'
+              if anchor in code:
+                  code = code.replace(anchor, anchor + "\n" + helper, 1)
+              else:
+                  code = helper + "\n" + code
+              code = code.replace('"ffprobe", "-v"', 'FFPROBE_BIN, "-v"')
+              code = code.replace('"ffmpeg", "-v"', 'FFMPEG_BIN, "-v"')
+
+          entry = Path("_standalone_entry.py")
+          entry.write_text(code, encoding="utf-8")
+
+          # 4. Biên dịch file EXE độc lập (nhúng sẵn FFmpeg + FFprobe + Icon)
+          ffmpeg_exe = Path("ffmpeg_bin/ffmpeg.exe").resolve()
+          ffprobe_exe = Path("ffmpeg_bin/ffprobe.exe").resolve()
+          sep = os.pathsep
+
+          cmd = [
+              sys.executable, "-m", "PyInstaller",
+              "--noconfirm",
+              "--clean",
+              "--onefile",
+              "--windowed",
+              "--noupx",
+              "--name", "AudioSync_Resolve_Pro",
+              "--icon", str(ico_path.resolve()),
+              "--add-binary", f"{ffmpeg_exe}{sep}.",
+              "--add-binary", f"{ffprobe_exe}{sep}.",
+              "--exclude-module", "matplotlib",
+              "--exclude-module", "PIL",
+              "--exclude-module", "pandas",
+              "--exclude-module", "pytest",
+              str(entry),
+          ]
+          subprocess.run(cmd, check=True)
+
+          exe_out = Path("dist/AudioSync_Resolve_Pro.exe")
+          if not exe_out.is_file() or exe_out.stat().st_size < 25 * 1024 * 1024:
+              raise RuntimeError("File EXE xuất ra không hợp lệ hoặc thiếu FFmpeg!")
+
+          size_mb = exe_out.stat().st_size / (1024 * 1024)
+          print(f"ĐÓNG GÓI HOÀN TẤT: {exe_out} ({size_mb:.1f} MB)")
+          '@
+          [System.IO.File]::WriteAllText("$PWD\_ci_build.py", $pyCode, [System.Text.UTF8Encoding]::new($false))
+          python _ci_build.py
+          if ($LASTEXITCODE -ne 0) { throw "Quá trình đóng gói PyInstaller gặp lỗi (Exit code: $LASTEXITCODE)" }
+
+      - name: Upload EXE to Actions Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: AudioSync_Resolve_Pro_Win64
+          path: dist/AudioSync_Resolve_Pro.exe
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Publish direct EXE to GitHub Releases
+        shell: pwsh
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "v2.0.$env:GITHUB_RUN_NUMBER"
+          if ([int]$env:GITHUB_RUN_ATTEMPT -gt 1) {
+            $tag = "$tag-r$env:GITHUB_RUN_ATTEMPT"
+          }
+          gh release create $tag "dist/AudioSync_Resolve_Pro.exe" `
+            --target $env:GITHUB_SHA `
+            --title "AudioSync Pro Dual-NLE ($tag) - Resolve & Premiere" `
+            --notes "Bản Windows 64-bit chạy trực tiếp hỗ trợ cả Adobe Premiere Pro và DaVinci Resolve (nhúng sẵn FFmpeg + FFprobe, bù Clock Drift, tự phân tầng Track & Mute Scratch Audio)."

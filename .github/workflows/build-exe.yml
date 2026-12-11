@@ -44,17 +44,17 @@ jobs:
           $extractDir = "$env:RUNNER_TEMP\ffmpeg_extracted"
 
           $urls = @(
-            "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
-            "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
+            "[https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip](https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip)",
+            "[https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip](https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip)"
           )
 
-          $downloaded = $false
-          foreach ($u in $urls) {
+          $downloaded =$false
+          foreach ($u in$urls) {
             try {
               Write-Host "Downloading FFmpeg from: $u"
-              Invoke-WebRequest -Uri $u -OutFile $zipPath
-              if ((Test-Path $zipPath) -and ((Get-Item $zipPath).Length -gt 20MB)) {
-                $downloaded = $true
+              Invoke-WebRequest -Uri $u -OutFile$zipPath
+              if ((Test-Path $zipPath) -and ((Get-Item$zipPath).Length -gt 20MB)) {
+                $downloaded =$true
                 break
               }
             } catch {
@@ -66,20 +66,18 @@ jobs:
             throw "Failed to download FFmpeg Win64 package."
           }
 
-          Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
-          $ffmpegExe = Get-ChildItem -Path $extractDir -Recurse -Filter "ffmpeg.exe" |
+          Expand-Archive -Path $zipPath -DestinationPath$extractDir -Force
+          $ffmpegExe = Get-ChildItem -Path$extractDir -Recurse -Filter "ffmpeg.exe" |
             Where-Object { $_.Length -gt 10MB } | Select-Object -First 1
-          $ffprobeExe = Get-ChildItem -Path $extractDir -Recurse -Filter "ffprobe.exe" |
+          $ffprobeExe = Get-ChildItem -Path$extractDir -Recurse -Filter "ffprobe.exe" |
             Where-Object { $_.Length -gt 10MB } | Select-Object -First 1
 
-          if (-not $ffmpegExe -or -not $ffprobeExe) {
+          if (-not $ffmpegExe -or -not$ffprobeExe) {
             throw "Could not find ffmpeg.exe or ffprobe.exe in extracted archive."
           }
 
           Copy-Item $ffmpegExe.FullName "ffmpeg_bin\ffmpeg.exe" -Force
           Copy-Item $ffprobeExe.FullName "ffmpeg_bin\ffprobe.exe" -Force
-          .\ffmpeg_bin\ffmpeg.exe -version
-          .\ffmpeg_bin\ffprobe.exe -version
 
       - name: Generate Studio Icon & Compile Standalone EXE
         shell: pwsh
@@ -88,7 +86,7 @@ jobs:
           $pyCode = @'
           import os
           import sys
-          import textwrap
+          import ast
           import subprocess
           from pathlib import Path
           from PIL import Image, ImageDraw
@@ -116,35 +114,58 @@ jobs:
           draw.ellipse([lock_x - 8, 24, lock_x + 8, 40], fill=(74, 222, 128, 255))
           img.save(ico_path, format="ICO", sizes=[(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
 
-          # 2. Locate main Python source file
+          # 2. Locate main Python source file safely
           src = Path("audiosync_resolve.py")
           if not src.is_file():
               excluded = {"_ci_build.py", "_standalone_entry.py", "build_exe.py"}
-              candidates = [p for p in Path(".").glob("*.py") if p.name not in excluded and not p.name.startswith("_")]
-              if len(candidates) == 1:
-                  src = candidates[0]
+              candidates = [
+                  p for p in Path(".").rglob("*.py")
+                  if p.name not in excluded
+                  and not p.name.startswith("_")
+                  and "ffmpeg_bin" not in p.parts
+              ]
+              if candidates:
+                  src = max(candidates, key=lambda p: p.stat().st_size)
               else:
-                  raise FileNotFoundError("Cannot find audiosync_resolve.py in repository root!")
+                  all_files = [str(p) for p in Path(".").iterdir() if p.name != ".git"]
+                  raise FileNotFoundError(f"Cannot find audiosync_resolve.py! Repo files: {all_files}")
 
-          print(f"Compiling standalone EXE from: {src}")
-          code = src.read_text(encoding="utf-8-sig")
+          print(f"Found source file: {src} ({src.stat().st_size} bytes)")
+          raw_code = src.read_text(encoding="utf-8-sig")
 
+          # 3. Auto-remove accidental Markdown fences (```python ... ```)
+          clean_lines = [ln for ln in raw_code.splitlines() if not ln.strip().startswith("```")]
+          code = "\n".join(clean_lines) + "\n"
+
+          # 4. Pre-check Python syntax and print exact broken line if copy-paste was incomplete
+          try:
+              ast.parse(code, filename=str(src))
+          except SyntaxError as syn_err:
+              bad_line = clean_lines[syn_err.lineno - 1] if (syn_err.lineno and syn_err.lineno <= len(clean_lines)) else ""
+              print("=" * 72)
+              print(f"SYNTAX ERROR IN {src} AT LINE {syn_err.lineno}:")
+              print(f"  {bad_line}")
+              print(f"  Details: {syn_err.msg}")
+              print("=" * 72)
+              sys.exit(2)
+
+          # 5. Ensure internal FFmpeg binary resolver is present
           if "_resolve_bundled_bin" not in code:
-              helper = textwrap.dedent('''
-                  def _resolve_bundled_bin(name: str) -> str:
-                      exe = f"{name}.exe" if sys.platform == "win32" else name
-                      if hasattr(sys, "_MEIPASS"):
-                          p = Path(sys._MEIPASS) / exe
-                          if p.is_file():
-                              return str(p)
-                      beside = Path(sys.executable).resolve().parent / exe
-                      if beside.is_file():
-                          return str(beside)
-                      return name
-
-                  FFMPEG_BIN = _resolve_bundled_bin("ffmpeg")
-                  FFPROBE_BIN = _resolve_bundled_bin("ffprobe")
-              ''')
+              helper = "\n".join([
+                  'def _resolve_bundled_bin(name: str) -> str:',
+                  '    exe = f"{name}.exe" if sys.platform == "win32" else name',
+                  '    if hasattr(sys, "_MEIPASS"):',
+                  '        p = Path(sys._MEIPASS) / exe',
+                  '        if p.is_file():',
+                  '            return str(p)',
+                  '    beside = Path(sys.executable).resolve().parent / exe',
+                  '    if beside.is_file():',
+                  '        return str(beside)',
+                  '    return name',
+                  '',
+                  'FFMPEG_BIN = _resolve_bundled_bin("ffmpeg")',
+                  'FFPROBE_BIN = _resolve_bundled_bin("ffprobe")',
+              ])
               anchor = 'WIN_NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0'
               if anchor in code:
                   code = code.replace(anchor, anchor + "\n" + helper, 1)
@@ -156,6 +177,7 @@ jobs:
           entry = Path("_standalone_entry.py")
           entry.write_text(code, encoding="utf-8")
 
+          # 6. Run PyInstaller with safe --collect-data flags
           ffmpeg_exe = Path("ffmpeg_bin/ffmpeg.exe").resolve()
           ffprobe_exe = Path("ffmpeg_bin/ffprobe.exe").resolve()
           sep = os.pathsep
@@ -169,8 +191,10 @@ jobs:
               "--noupx",
               "--name", "AudioSync_Resolve_Pro",
               "--icon", str(ico_path.resolve()),
-              "--collect-all", "customtkinter",
-              "--collect-all", "tkinterdnd2",
+              "--collect-data", "customtkinter",
+              "--collect-data", "tkinterdnd2",
+              "--hidden-import", "customtkinter",
+              "--hidden-import", "tkinterdnd2",
               "--add-binary", f"{ffmpeg_exe}{sep}.",
               "--add-binary", f"{ffprobe_exe}{sep}.",
               "--exclude-module", "matplotlib",
@@ -178,7 +202,16 @@ jobs:
               "--exclude-module", "pytest",
               str(entry),
           ]
-          subprocess.run(cmd, check=True)
+
+          proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+          print(proc.stdout)
+          if proc.returncode != 0:
+              tail = "\n".join(proc.stdout.splitlines()[-35:])
+              print("=" * 72)
+              print("PYINSTALLER ERROR DETAILS:")
+              print(tail)
+              print("=" * 72)
+              sys.exit(proc.returncode)
 
           exe_out = Path("dist/AudioSync_Resolve_Pro.exe")
           if not exe_out.is_file() or exe_out.stat().st_size < 25 * 1024 * 1024:

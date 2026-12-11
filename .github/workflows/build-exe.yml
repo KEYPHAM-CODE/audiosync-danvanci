@@ -49,7 +49,7 @@ jobs:
           )
 
           $downloaded =$false
-          foreach ($u in$urls) {
+          foreach ($u in $urls) {
             try {
               Write-Host "Downloading FFmpeg from: $u"
               Invoke-WebRequest -Uri $u -OutFile$zipPath

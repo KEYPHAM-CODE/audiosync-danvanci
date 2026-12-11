@@ -1246,4 +1246,619 @@ class AudioSyncResolveApp:
         row2.pack(fill="x", **pad)
         ttk.Label(row2, text="3. Track chuẩn làm mốc Sync (Master):").pack(side="left", padx=(0, 6))
         self.master_combo = ttk.Combobox(row2, textvariable=self.master_folder, state="readonly", width=26)
-        self.
+        self.master_combo.pack(side="left")
+        self.master_combo.bind("<<ComboboxSelected>>", lambda _e: self._apply_no_external_audio_guard(refresh=True))
+
+        ttk.Label(row2, text="   Xử lý Scratch Audio:").pack(side="left", padx=(12, 4))
+        scratch_cb = ttk.Combobox(
+            row2, textvariable=self.scratch_mode_label,
+            values=list(SCRATCH_MUTE_MODES.keys()), state="readonly", width=42
+        )
+        scratch_cb.pack(side="left", fill="x", expand=True)
+        scratch_cb.bind("<<ComboboxSelected>>", lambda _e: self.refresh_tree_preview())
+
+        tree_hdr = ttk.Frame(frm)
+        tree_hdr.pack(fill="x", padx=10, pady=(6, 2))
+        ttk.Label(
+            tree_hdr,
+            text="4. Bảng tự động phân tầng Track & Mute tiếng nháp (Nhấp đúp vào dòng để đổi Giữ tiếng / Mute / Bỏ Audio):",
+            font=("Segoe UI", 9, "bold")
+        ).pack(side="left")
+
+        btn_bar = ttk.Frame(tree_hdr)
+        btn_bar.pack(side="right")
+        ttk.Button(btn_bar, text="Đổi Vai trò (Role)", command=self.cycle_selected_role).pack(side="left", padx=(0, 6))
+        ttk.Button(btn_bar, text="Đổi Giữ tiếng / Mute / Bỏ Audio", command=self.cycle_selected_audio_state).pack(side="left")
+
+        tree_frm = ttk.Frame(frm)
+        tree_frm.pack(fill="x", padx=10, pady=(0, 6))
+        cols = ("folder", "role", "v_track", "a_track", "audio_state", "color")
+        self.tree = ttk.Treeview(tree_frm, columns=cols, show="headings", height=6)
+        self.tree.heading("folder", text="Thư mục thiết bị")
+        self.tree.heading("role", text="Nhóm tự nhận diện")
+        self.tree.heading("v_track", text="Track Hình")
+        self.tree.heading("a_track", text="Track Tiếng")
+        self.tree.heading("audio_state", text="Trạng thái Audio xuất XML")
+        self.tree.heading("color", text="Màu (Resolve / Premiere)")
+
+        self.tree.column("folder", width=185, anchor="w")
+        self.tree.column("role", width=170, anchor="w")
+        self.tree.column("v_track", width=80, anchor="center")
+        self.tree.column("a_track", width=100, anchor="center")
+        self.tree.column("audio_state", width=165, anchor="center")
+        self.tree.column("color", width=155, anchor="center")
+        self.tree.pack(side="left", fill="x", expand=True)
+
+        sb = ttk.Scrollbar(tree_frm, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        self.tree.bind("<Double-1>", lambda _e: self.cycle_selected_audio_state())
+
+        row_drift = ttk.Frame(frm)
+        row_drift.pack(fill="x", **pad)
+        ttk.Label(row_drift, text="5. Bù trôi xung nhịp (Clock Drift):").pack(side="left", padx=(0, 8))
+        ttk.Combobox(
+            row_drift, textvariable=self.drift_mode_label,
+            values=list(DRIFT_MODES.keys()), state="readonly", width=44
+        ).pack(side="left")
+        ttk.Label(row_drift, text="  Quét clip dài từ (phút):").pack(side="left", padx=(10, 4))
+        ttk.Combobox(
+            row_drift, textvariable=self.min_drift_minutes,
+            values=["3", "5", "10", "15"], state="readonly", width=5
+        ).pack(side="left")
+
+        row3 = ttk.Frame(frm)
+        row3.pack(fill="x", **pad)
+        ttk.Label(row3, text="6. Độ khắt khe khớp sóng (Z-Score, mặc định 8.0 - giảm xuống 6.0 nếu âm hội trường quá vang):").pack(anchor="w")
+        ttk.Scale(row3, from_=5.0, to=15.0, variable=self.z_thresh, orient="horizontal").pack(fill="x", pady=2)
+
+        self.btn_run = ttk.Button(
+            frm,
+            text="BẮT ĐẦU SYNC & XUẤT TIMELINE XML (DAVINCI RESOLVE + ADOBE PREMIERE PRO)",
+            command=self.start_sync
+        )
+        self.btn_run.pack(fill="x", padx=10, pady=8)
+
+        self.progress = ttk.Progressbar(frm, mode="determinate")
+        self.progress.pack(fill="x", padx=10, pady=(0, 6))
+
+        self.log_box = tk.Text(frm, height=12, font=("Consolas", 9), bg="#1e1e1e", fg="#d4d4d4")
+        self.log_box.pack(fill="both", expand=True, padx=10, pady=(0, 4))
+
+    def log(self, msg: str):
+        self.root.after(0, lambda: (self.log_box.insert("end", msg + "\n"), self.log_box.see("end")))
+
+    def _compute_sorted_orders(self):
+        scratch_mode = SCRATCH_MUTE_MODES.get(self.scratch_mode_label.get(), "mute_and_disable")
+        master_name = self.master_folder.get().strip()
+
+        vid_candidates = []
+        for fname, cfg in self.folder_configs.items():
+            if cfg["has_video"]:
+                r_def = ROLE_DEFS[cfg["role"]]
+                v_prio = r_def["v_prio"] if r_def["v_prio"] is not None else 25
+                is_not_master = 0 if fname == master_name else 1
+                vid_candidates.append((v_prio, is_not_master, fname.lower(), fname))
+        vid_candidates.sort()
+        ordered_video_folders = [x[3] for x in vid_candidates]
+
+        aud_candidates = []
+        for fname, cfg in self.folder_configs.items():
+            a_state = cfg["audio_state"]
+            if a_state == "strip":
+                continue
+            if a_state == "mute" and scratch_mode == "strip_scratch":
+                continue
+
+            r_def = ROLE_DEFS[cfg["role"]]
+            if cfg["has_video"] and a_state == "clean":
+                eff_a_prio = 40
+            elif not cfg["has_video"] and a_state == "mute":
+                eff_a_prio = 75
+            else:
+                eff_a_prio = r_def["a_prio"]
+
+            is_not_master = 0 if fname == master_name else 1
+            aud_candidates.append((eff_a_prio, is_not_master, fname.lower(), fname))
+        aud_candidates.sort()
+        ordered_audio_folders = [x[3] for x in aud_candidates]
+
+        return ordered_video_folders, ordered_audio_folders
+
+    def _apply_no_external_audio_guard(self, refresh: bool = False):
+        if not self.folder_configs:
+            return
+        has_any_audio_only = any(not cfg["has_video"] for cfg in self.folder_configs.values())
+        if not has_any_audio_only:
+            master_name = self.master_folder.get().strip()
+            for fname, cfg in self.folder_configs.items():
+                if cfg["role"] != "DRONE":
+                    cfg["audio_state"] = "clean" if fname == master_name else "mute"
+        if refresh:
+            self.refresh_tree_preview()
+
+    def refresh_tree_preview(self):
+        for item in self.tree.get_children():
+            self.tree.delete(item)
+        if not self.folder_configs:
+            return
+
+        v_order, a_order = self._compute_sorted_orders()
+        v_idx_map = {name: idx + 1 for idx, name in enumerate(v_order)}
+        a_idx_map = {name: idx + 1 for idx, name in enumerate(a_order)}
+        scratch_mode = SCRATCH_MUTE_MODES.get(self.scratch_mode_label.get(), "mute_and_disable")
+
+        display_names = sorted(
+            self.folder_configs.keys(),
+            key=lambda n: (0 if not self.folder_configs[n]["has_video"] else 1,
+                           v_idx_map.get(n, 99), a_idx_map.get(n, 99), n.lower())
+        )
+
+        for fname in display_names:
+            cfg = self.folder_configs[fname]
+            r_def = ROLE_DEFS[cfg["role"]]
+            v_str = f"V{v_idx_map[fname]}" if fname in v_idx_map else "—"
+
+            a_state = cfg["audio_state"]
+            if fname in a_idx_map:
+                a_num = f"A{a_idx_map[fname]}"
+                a_str = f"{a_num} (Muted)" if a_state == "mute" else a_num
+            else:
+                a_str = "Đã loại bỏ"
+
+            effective_state = a_state
+            if a_state == "mute" and scratch_mode == "strip_scratch":
+                effective_state = "strip"
+
+            if cfg["has_video"]:
+                col_str = f"{r_def['v_color_res']} / {r_def['v_color_ppro']}"
+            else:
+                col_str = f"{r_def['a_color_res']} / {r_def['a_color_ppro']}"
+
+            self.tree.insert("", "end", iid=fname, values=(
+                f"{fname} ({cfg['count']} file)",
+                r_def["label"],
+                v_str,
+                a_str,
+                AUDIO_STATE_LABELS[effective_state],
+                col_str,
+            ))
+
+    def cycle_selected_role(self):
+        sel = self.tree.selection()
+        if not sel:
+            messagebox.showinfo("Chọn dòng", "Hãy chọn một thư mục trong bảng để đổi Vai trò.")
+            return
+        fname = sel[0]
+        cfg = self.folder_configs[fname]
+        cycle = ["CAM_MAIN", "CAM_SUB", "DRONE"] if cfg["has_video"] else ["MIXER", "LAV", "AMBIENT_REC"]
+        cur_idx = cycle.index(cfg["role"]) if cfg["role"] in cycle else 0
+        new_role = cycle[(cur_idx + 1) % len(cycle)]
+        cfg["role"] = new_role
+        cfg["audio_state"] = ROLE_DEFS[new_role]["default_audio"]
+        self.refresh_tree_preview()
+        self.tree.selection_set(fname)
+
+    def cycle_selected_audio_state(self):
+        sel = self.tree.selection()
+        if not sel:
+            return
+        fname = sel[0]
+        cfg = self.folder_configs[fname]
+        cycle = ["clean", "mute", "strip"] if cfg["has_video"] else ["clean", "mute"]
+        cur_idx = cycle.index(cfg["audio_state"]) if cfg["audio_state"] in cycle else 0
+        cfg["audio_state"] = cycle[(cur_idx + 1) % len(cycle)]
+        self.refresh_tree_preview()
+        self.tree.selection_set(fname)
+
+    def browse_project(self):
+        folder = filedialog.askdirectory(title="Chọn thư mục gốc chứa các folder Mixer, Mic cài áo, Cam_A, Cam_B...")
+        if not folder:
+            return
+        self.project_dir.set(folder)
+        p = Path(folder)
+        subdirs = sorted([d for d in p.iterdir() if d.is_dir() and d.name != DRIFT_CACHE_FOLDER])
+
+        self.folder_configs.clear()
+        valid_subs = []
+        for d in subdirs:
+            files = [f for f in d.rglob("*") if f.is_file() and f.suffix.lower() in MEDIA_EXTS]
+            if not files:
+                continue
+            valid_subs.append(d.name)
+            has_vid = any(f.suffix.lower() in VIDEO_EXTS for f in files)
+            role, a_state = classify_device_folder(d.name, has_vid)
+            self.folder_configs[d.name] = {
+                "role": role,
+                "audio_state": a_state,
+                "has_video": has_vid,
+                "count": len(files),
+            }
+
+        self.master_combo["values"] = valid_subs
+        if valid_subs:
+            master_prio = {"MIXER": 1, "AMBIENT_REC": 2, "LAV": 3, "CAM_MAIN": 4, "CAM_SUB": 5, "DRONE": 9}
+            best_master = min(valid_subs, key=lambda n: (master_prio.get(self.folder_configs[n]["role"], 8), n.lower()))
+            self.master_folder.set(best_master)
+
+        self._apply_no_external_audio_guard(refresh=False)
+        self.refresh_tree_preview()
+        self.log(f"Đã nạp dự án: {folder} | Tự động phân loại {len(valid_subs)} thư mục thiết bị.")
+
+    def start_sync(self):
+        proj = Path(self.project_dir.get().strip())
+        master_name = self.master_folder.get().strip()
+        if not proj.is_dir() or not master_name:
+            messagebox.showwarning("Thiếu thông tin", "Vui lòng chọn thư mục dự án và Track chuẩn (Master).")
+            return
+
+        self.btn_run.config(state="disabled")
+        self.log_box.delete("1.0", "end")
+        threading.Thread(target=self._run_worker, args=(proj, master_name), daemon=True).start()
+
+    def _run_worker(self, proj: Path, master_name: str):
+        try:
+            nle_mode = NLE_TARGETS.get(self.nle_target_label.get(), "both")
+            drift_mode = DRIFT_MODES.get(self.drift_mode_label.get(), "microcut")
+            scratch_mode = SCRATCH_MUTE_MODES.get(self.scratch_mode_label.get(), "mute_and_disable")
+            min_drift_dur_sec = float(self.min_drift_minutes.get()) * 60.0
+
+            subdirs = sorted([d for d in proj.iterdir() if d.is_dir() and d.name != DRIFT_CACHE_FOLDER])
+            tracks_files = {}
+            all_files = []
+            for d in subdirs:
+                if d.name not in self.folder_configs:
+                    continue
+                files = sorted(
+                    [f for f in d.rglob("*") if f.is_file() and f.suffix.lower() in MEDIA_EXTS],
+                    key=lambda x: x.stat().st_mtime
+                )
+                if files:
+                    tracks_files[d.name] = files
+                    all_files.extend(files)
+
+            if master_name not in tracks_files:
+                self.log("Lỗi: Thư mục Master không có file media hợp lệ.")
+                return
+
+            self.log(f"Đang đọc thông số & tách phổ âm thanh {len(all_files)} file bằng đa luồng CPU...")
+            meta_map = {}
+            env_map = {}
+            rms_map = {}
+            total = len(all_files)
+            done = 0
+
+            def process_one(fp: Path):
+                m = probe_media(fp)
+                onset_e, rms_e = extract_envelopes(fp, m["has_audio"])
+                return fp, m, onset_e, rms_e
+
+            workers = min(8, os.cpu_count() or 4)
+            with ThreadPoolExecutor(max_workers=workers) as ex:
+                futures = [ex.submit(process_one, f) for f in all_files]
+                for fut in as_completed(futures):
+                    fp, m, onset_e, rms_e = fut.result()
+                    meta_map[fp] = m
+                    env_map[fp] = onset_e
+                    rms_map[fp] = rms_e
+                    done += 1
+                    pct = (done / total) * 50.0
+                    self.root.after(0, lambda v=pct: self.progress.configure(value=v))
+
+            first_vid = next((m for m in meta_map.values() if m["has_video"]), None)
+            fps_key = self.fps_choice.get()
+            if fps_key == "Auto":
+                fps_key = detect_best_fps_preset(first_vid["fps"] if first_vid else 59.94)
+            _, _, exact_fps = FPS_PRESETS[fps_key]
+            seq_w = first_vid["width"] if first_vid else 3840
+            seq_h = first_vid["height"] if first_vid else 2160
+            self.log(f"Chuẩn Timeline: {seq_w}x{seq_h} @ {fps_key} fps")
+
+            master_files = tracks_files[master_name]
+            master_segments = []
+            master_pieces = []
+            cursor_samples = 0
+            gap_samples = int(2.0 * ENV_SR)
+
+            for mf in master_files:
+                m_env = env_map[mf]
+                m_dur = meta_map[mf]["duration"]
+                seg_samples = len(m_env) if m_env is not None else int(m_dur * ENV_SR)
+                start_sec = cursor_samples / ENV_SR
+                master_segments.append({
+                    "path": mf, "orig_path": mf, "meta": meta_map[mf],
+                    "offset_sec": start_sec, "drift_slope": 0.0
+                })
+
+                if m_env is not None:
+                    master_pieces.append(m_env)
+                else:
+                    master_pieces.append(np.zeros(max(1, seg_samples), dtype=np.float32))
+                master_pieces.append(np.zeros(gap_samples, dtype=np.float32))
+                cursor_samples += seg_samples + gap_samples
+
+            full_master_env = np.concatenate(master_pieces)
+            master_csum = np.concatenate(([0.0], np.cumsum(full_master_env.astype(np.float64) ** 2)))
+
+            z_th = float(self.z_thresh.get())
+            synced_by_track = {master_name: master_segments}
+            unsynced_by_track = {master_name: []}
+
+            other_tracks = [k for k in tracks_files.keys() if k != master_name]
+            total_other = sum(len(tracks_files[k]) for k in other_tracks) or 1
+            matched_idx = 0
+            cache_dir = proj / DRIFT_CACHE_FOLDER
+
+            for t_name in other_tracks:
+                synced_by_track[t_name] = []
+                unsynced_by_track[t_name] = []
+                for cf in tracks_files[t_name]:
+                    c_env = env_map[cf]
+                    c_rms = rms_map[cf]
+                    c_meta = meta_map[cf]
+
+                    if c_env is None:
+                        self.log(f"  [Không có tiếng] {t_name}/{cf.name} -> Đưa về cuối timeline")
+                        unsynced_by_track[t_name].append({"path": cf, "meta": c_meta, "folder": t_name})
+                    else:
+                        res = analyze_clip_sync_and_drift(
+                            full_master_env, master_csum, c_env, c_rms, z_th, min_drift_dur_sec
+                        )
+                        if res["synced"]:
+                            slope = res["drift_slope"]
+                            ppm = slope * 1e6
+                            drift_frames = slope * c_meta["duration"] * exact_fps
+                            need_comp = (abs(drift_frames) >= 1.0) and (drift_mode != "report_only")
+
+                            active_meta = c_meta
+                            applied_slope = 0.0
+
+                            if abs(slope) > 0.0 and res["total_windows"] > 1:
+                                dur_min = c_meta["duration"] / 60.0
+                                if need_comp and not c_meta["has_video"]:
+                                    out_wav = cache_dir / f"{cf.stem}_drift_{ppm:+.1f}ppm.wav"
+                                    self.log(f"  [DRIFT AUDIO] {t_name}/{cf.name} ({dur_min:.1f}p) | "
+                                             f"Trôi: {ppm:+.1f} ppm ({drift_frames:+.1f}f) -> Xuất WAV 24-bit bù nhịp...")
+                                    if out_wav.is_file() or resample_audio_drift_wav(cf, out_wav, c_meta, slope):
+                                        active_meta = probe_media(out_wav)
+                                        applied_slope = 0.0
+                                    else:
+                                        self.log(f"    [Cảnh báo] Giữ file gốc cho {cf.name}.")
+                                elif need_comp and c_meta["has_video"]:
+                                    applied_slope = slope
+                                    mode_tag = "Smart Micro-Cut" if drift_mode == "microcut" else "XML Time Remap"
+                                    self.log(f"  [DRIFT VIDEO] {t_name}/{cf.name} ({dur_min:.1f}p) -> {res['offset_sec']:+.2f}s | "
+                                             f"Trôi: {ppm:+.1f} ppm ({drift_frames:+.1f}f) -> Bù {mode_tag}")
+                                else:
+                                    self.log(f"  [OK - Ổn định] {t_name}/{cf.name} ({dur_min:.1f}p) -> {res['offset_sec']:+.2f}s | "
+                                             f"Drift: {ppm:+.1f} ppm")
+                            else:
+                                self.log(f"  [OK] {t_name}/{cf.name} -> {res['offset_sec']:+.2f}s (Z={res['z_score']:.1f})")
+
+                            synced_by_track[t_name].append({
+                                "path": cf,
+                                "orig_path": cf,
+                                "meta": active_meta,
+                                "offset_sec": res["offset_sec"],
+                                "drift_slope": applied_slope,
+                            })
+                        else:
+                            self.log(f"  [Chưa khớp] {t_name}/{cf.name} (Z={res['z_score']:.1f}) -> Đưa về cuối timeline")
+                            unsynced_by_track[t_name].append({"path": cf, "meta": c_meta, "folder": t_name})
+
+                    matched_idx += 1
+                    pct = 50.0 + (matched_idx / total_other) * 42.0
+                    self.root.after(0, lambda v=pct: self.progress.configure(value=v))
+
+            all_offsets = [c["offset_sec"] for lst in synced_by_track.values() for c in lst]
+            min_offset = min(all_offsets) if all_offsets else 0.0
+            shift_sec = -min_offset if min_offset < 0 else 0.0
+
+            seg_uid_counter = 0
+
+            def next_seg_uid():
+                nonlocal seg_uid_counter
+                seg_uid_counter += 1
+                return seg_uid_counter
+
+            lanes_by_folder = {}
+            max_synced_frame = 0
+
+            for t_name in tracks_files.keys():
+                frame_clips = []
+                for c in synced_by_track.get(t_name, []):
+                    st_f = int(round((c["offset_sec"] + shift_sec) * exact_fps))
+                    seq_dur_f = max(1, int(round(c["meta"]["duration"] * exact_fps)))
+                    slope = c.get("drift_slope", 0.0)
+
+                    if abs(slope) > 0.0 and c["meta"]["has_video"]:
+                        if drift_mode == "microcut":
+                            orig_p = c.get("orig_path", c["path"])
+                            segs = build_smart_microcut_segments(
+                                c["meta"], rms_map.get(orig_p), st_f, seq_dur_f, slope, exact_fps, next_seg_uid
+                            )
+                            for sg in segs:
+                                max_synced_frame = max(max_synced_frame, sg["end_frame"])
+                                frame_clips.append(sg)
+                        elif drift_mode == "timeremap":
+                            scaled_dur_f = max(1, int(round(seq_dur_f * (1.0 + slope))))
+                            end_f = st_f + scaled_dur_f
+                            spd_pct = 100.0 / (1.0 + slope)
+                            max_synced_frame = max(max_synced_frame, end_f)
+                            frame_clips.append({
+                                "seg_uid": next_seg_uid(),
+                                "meta": c["meta"],
+                                "start_frame": st_f,
+                                "end_frame": end_f,
+                                "in_sec": 0.0,
+                                "out_sec": c["meta"]["duration"],
+                                "speed_pct": spd_pct,
+                            })
+                    else:
+                        end_f = st_f + seq_dur_f
+                        max_synced_frame = max(max_synced_frame, end_f)
+                        frame_clips.append({
+                            "seg_uid": next_seg_uid(),
+                            "meta": c["meta"],
+                            "start_frame": st_f,
+                            "end_frame": end_f,
+                            "in_sec": 0.0,
+                            "out_sec": c["meta"]["duration"],
+                            "speed_pct": None,
+                        })
+                lanes_by_folder[t_name] = allocate_non_overlapping_lanes(frame_clips)
+
+            v_order, a_order = self._compute_sorted_orders()
+            video_tracks_xml = []
+            audio_tracks_xml = []
+
+            for fname in v_order:
+                cfg = self.folder_configs[fname]
+                r_def = ROLE_DEFS[cfg["role"]]
+                lanes = lanes_by_folder.get(fname, [])
+                for idx_l, lane in enumerate(lanes):
+                    v_lane = [x for x in lane if x["meta"]["has_video"]]
+                    if v_lane:
+                        suffix = f" ({idx_l + 1})" if len(lanes) > 1 else ""
+                        video_tracks_xml.append({
+                            "track_name": f"[{cfg['role']}] {fname}{suffix}",
+                            "track_enabled": True,
+                            "clip_enabled": True,
+                            "color_res": r_def["v_color_res"] or "Blue",
+                            "color_ppro": r_def["v_color_ppro"] or "Cerulean",
+                            "clips": v_lane,
+                        })
+
+            for fname in a_order:
+                cfg = self.folder_configs[fname]
+                a_state = cfg["audio_state"]
+                if a_state == "strip":
+                    continue
+                if a_state == "mute" and scratch_mode == "strip_scratch":
+                    continue
+
+                is_muted = (a_state == "mute")
+                track_en = not is_muted
+                clip_en = not (is_muted and scratch_mode == "mute_and_disable")
+
+                r_def = ROLE_DEFS[cfg["role"]]
+                if cfg["has_video"] and a_state == "clean":
+                    a_col_res, a_col_ppro = "Lime", "Green"
+                else:
+                    a_col_res = r_def["a_color_res"] or "Green"
+                    a_col_ppro = r_def["a_color_ppro"] or "Forest"
+
+                prefix = "[SCRATCH - MUTED]" if is_muted else f"[{cfg['role']}]"
+                lanes = lanes_by_folder.get(fname, [])
+                for idx_l, lane in enumerate(lanes):
+                    a_lane = [x for x in lane if x["meta"]["has_audio"]]
+                    if a_lane:
+                        suffix = f" ({idx_l + 1})" if len(lanes) > 1 else ""
+                        audio_tracks_xml.append({
+                            "track_name": f"{prefix} {fname}{suffix}",
+                            "track_enabled": track_en,
+                            "clip_enabled": clip_en,
+                            "color_res": a_col_res,
+                            "color_ppro": a_col_ppro,
+                            "clips": a_lane,
+                        })
+
+            unsynced_all = [u for fname in tracks_files.keys() for u in unsynced_by_track.get(fname, [])]
+            tail_cursor = max_synced_frame + int(round(10.0 * exact_fps))
+
+            if unsynced_all:
+                u_vid_lane = []
+                u_clean_aud_lane = []
+                u_scratch_aud_lane = []
+
+                for u in unsynced_all:
+                    f_cfg = self.folder_configs[u["folder"]]
+                    seq_dur_f = max(1, int(round(u["meta"]["duration"] * exact_fps)))
+                    item = {
+                        "seg_uid": next_seg_uid(),
+                        "meta": u["meta"],
+                        "start_frame": tail_cursor,
+                        "end_frame": tail_cursor + seq_dur_f,
+                        "in_sec": 0.0,
+                        "out_sec": u["meta"]["duration"],
+                        "speed_pct": None,
+                    }
+                    if u["meta"]["has_video"]:
+                        u_vid_lane.append(item)
+
+                    if u["meta"]["has_audio"] and f_cfg["audio_state"] != "strip":
+                        if f_cfg["audio_state"] == "clean":
+                            u_clean_aud_lane.append(item)
+                        elif scratch_mode != "strip_scratch":
+                            u_scratch_aud_lane.append(item)
+
+                    tail_cursor += seq_dur_f + int(round(1.0 * exact_fps))
+
+                if u_vid_lane:
+                    video_tracks_xml.append({
+                        "track_name": "[UNSYNCED B-ROLL]",
+                        "track_enabled": True,
+                        "clip_enabled": True,
+                        "color_res": "Pink",
+                        "color_ppro": "Rose",
+                        "clips": u_vid_lane,
+                    })
+                if u_clean_aud_lane:
+                    audio_tracks_xml.append({
+                        "track_name": "[UNSYNCED AUDIO]",
+                        "track_enabled": True,
+                        "clip_enabled": True,
+                        "color_res": "Pink",
+                        "color_ppro": "Rose",
+                        "clips": u_clean_aud_lane,
+                    })
+                if u_scratch_aud_lane:
+                    audio_tracks_xml.append({
+                        "track_name": "[UNSYNCED SCRATCH - MUTED]",
+                        "track_enabled": False,
+                        "clip_enabled": (scratch_mode != "mute_and_disable"),
+                        "color_res": "Tan",
+                        "color_ppro": "Tan",
+                        "clips": u_scratch_aud_lane,
+                    })
+
+            total_frames = max(max_synced_frame, tail_cursor)
+            exported_files = []
+
+            if nle_mode in ("both", "resolve"):
+                out_res = proj / f"Synced_{proj.name}_Resolve.xml"
+                build_fcp7_xml(
+                    out_res, f"Synced_{proj.name}", fps_key, seq_w, seq_h,
+                    video_tracks_xml, audio_tracks_xml, total_frames, target_nle="resolve"
+                )
+                exported_files.append(f"DaVinci Resolve: {out_res.name}")
+                self.log(f"\n[OK] Đã xuất XML chuẩn DaVinci Resolve:\n  {out_res}")
+
+            if nle_mode in ("both", "premiere"):
+                out_ppro = proj / f"Synced_{proj.name}_Premiere.xml"
+                build_fcp7_xml(
+                    out_ppro, f"Synced_{proj.name}", fps_key, seq_w, seq_h,
+                    video_tracks_xml, audio_tracks_xml, total_frames, target_nle="premiere"
+                )
+                exported_files.append(f"Adobe Premiere Pro: {out_ppro.name}")
+                self.log(f"\n[OK] Đã xuất XML chuẩn Adobe Premiere Pro:\n  {out_ppro}")
+
+            self.root.after(0, lambda: self.progress.configure(value=100))
+            files_summary = "\n".join(exported_files)
+            self.root.after(0, lambda: messagebox.showinfo(
+                "Sync hoàn tất",
+                f"Đã xuất Timeline XML thành công!\n\n"
+                f"{files_summary}\n\n"
+                f"- Mở trong Premiere Pro: Nhấn Ctrl+I -> chọn file _Premiere.xml\n"
+                f"- Mở trong DaVinci Resolve: Nhấn Ctrl+Shift+I -> chọn file _Resolve.xml"
+            ))
+        except Exception as exc:
+            self.log(f"\nLỖI: {exc}")
+        finally:
+            self.root.after(0, lambda: self.btn_run.config(state="normal"))
+
+
+if __name__ == "__main__":
+    root = tk.Tk()
+    app = AudioSyncResolveApp(root)
+    root.mainloop()

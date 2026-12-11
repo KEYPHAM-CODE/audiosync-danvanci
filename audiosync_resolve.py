@@ -3,6 +3,8 @@ import re
 import sys
 import uuid
 import json
+import math
+import time
 import unicodedata
 import threading
 import subprocess
@@ -24,7 +26,7 @@ except ImportError:
     root_err.withdraw()
     messagebox.showerror(
         "Thiếu thư viện giao diện CustomTkinter",
-        "Bản giao diện Bento Dark Studio cần cài thêm thư viện customtkinter.\n\n"
+        "Phiên bản Pastel Studio cần thư viện customtkinter.\n\n"
         "Hãy mở Terminal / CMD và chạy:\n"
         "pip install customtkinter tkinterdnd2 numpy scipy"
     )
@@ -54,10 +56,10 @@ except Exception:
 
 
 # ==============================================================================
-# CẤU HÌNH HỆ THỐNG & DSP
+# CẤU HÌNH HỆ THỐNG, DSP & BẢNG MÀU PASTEL DỊU MẮT
 # ==============================================================================
-APP_VERSION = "v2.5 Bento Studio"
-PREFS_FILE = Path.home() / ".audiosync_pro_bento_prefs.json"
+APP_VERSION = "v3.0 Pastel Complete"
+PREFS_FILE = Path.home() / ".audiosync_pro_pastel_v3.json"
 
 # Lấy mẫu 8000Hz, gộp mỗi 16 mẫu -> Envelope 500Hz (2ms / mẫu)
 RAW_SR = 8000
@@ -108,40 +110,53 @@ NLE_SEGMENT_MAP = {
     "Premiere Pro": "premiere",
 }
 
+TRACK_LAYOUT_MODES = {
+    "Chuẩn 1 Máy = 1 Track (Gọn nhất - Khuyên dùng)": "single_track",
+    "Cho phép tách Track phụ nếu clip trùng giờ": "multi_lane",
+}
+
 DRIFT_MODES = {
-    "Auto: Micro-Cut + WAV 24-bit": "microcut",
+    "Auto: Micro-Cut + WAV 24-bit (Khuyên dùng)": "microcut",
     "Time Remap XML + WAV 24-bit": "timeremap",
     "Chỉ đo Drift (Không cắt/co giãn)": "report_only",
 }
 
 SCRATCH_MUTE_MODES = {
-    "Mute Track + Disable Clip (Khuyên dùng)": "mute_and_disable",
+    "Mute Track + Disable Clip (Vẫn thấy sóng âm)": "mute_and_disable",
+    "Bỏ hẳn Scratch Audio máy quay (Timeline siêu gọn)": "strip_scratch",
     "Chỉ Mute đầu Track (Giữ Clip sáng)": "mute_track_only",
-    "Bỏ hẳn Scratch Audio khỏi XML": "strip_scratch",
 }
 
-THEME = {
-    "bg_root": "#0d1017",
-    "bg_card": "#161b26",
-    "bg_card_inner": "#111520",
-    "bg_row": "#1d2332",
-    "bg_row_hover": "#242c3f",
-    "border": "#262f42",
-    "border_highlight": "#38bdf8",
-    "text_main": "#f1f5f9",
-    "text_sub": "#94a3b8",
-    "text_muted": "#64748b",
-    "accent_blue": "#2563eb",
-    "accent_blue_hover": "#1d4ed8",
-    "accent_cyan": "#38bdf8",
-    "accent_emerald": "#10b981",
-    "accent_amber": "#f59e0b",
-    "accent_pink": "#ec4899",
+# Bảng màu Nordic Pastel dịu mắt, độ tương phản chữ cao dễ nhìn lâu
+PASTEL = {
+    "bg_root": "#F4F1EA",          # Kem yến mạch ấm dịu mắt (không chói trắng)
+    "bg_card": "#FFFFFF",          # Thẻ Bento trắng sữa sạch sẽ
+    "bg_well": "#FAF8F4",          # Lòng khung phụ kem nhạt
+    "bg_row": "#F6F4EE",           # Dòng thiết bị pastel
+    "bg_row_hover": "#ECE8DF",
+    "border": "#E3DEC3",           # Viền đá ấm nhẹ
+    "border_soft": "#E6E2D8",
+    "text_main": "#2B303A",        # Chữ chính xám than sâu rõ nét
+    "text_sub": "#5C6470",         # Chữ phụ xám dịu
+    "text_muted": "#8C939E",
+    "primary": "#4C6EF5",          # Xanh Periwinkle Pastel (Nút chính)
+    "primary_hover": "#3B5BDB",
+    "mint_bg": "#DCFCE7",          # Thẻ KPI Xanh Mint
+    "mint_fg": "#15803D",
+    "sky_bg": "#E0F2FE",           # Thẻ KPI Xanh Sky
+    "sky_fg": "#0369A1",
+    "peach_bg": "#FFEDD5",         # Thẻ KPI Cam Đào
+    "peach_fg": "#C2410C",
+    "rose_bg": "#FCE7F3",          # Thẻ KPI Hồng Phấn
+    "rose_fg": "#BE185D",
+    "lav_bg": "#EDE9FE",           # Thẻ Tím Lavender
+    "lav_fg": "#6D28D9",
 }
 
+# Phân tầng thiết bị & màu Pastel đồng bộ sang nhãn màu DaVinci Resolve / Premiere Pro
 ROLE_DEFS = {
     "MIXER": {
-        "label": "Mixer / Soundboard",
+        "label": "Mixer / Bàn âm thanh",
         "short": "MIXER",
         "v_prio": None,
         "a_prio": 10,
@@ -149,8 +164,10 @@ ROLE_DEFS = {
         "a_color_res": "Green",
         "v_color_ppro": None,
         "a_color_ppro": "Forest",
-        "ui_hex": "#10b981",
-        "ui_fill": "#0c3b2e",
+        "ui_stroke": "#2F9E44",
+        "ui_fill": "#D3F9D8",
+        "ui_wave": "#2B8A3E",
+        "ui_text": "#1B4332",
         "default_audio": "clean",
     },
     "LAV": {
@@ -162,12 +179,14 @@ ROLE_DEFS = {
         "a_color_res": "Teal",
         "v_color_ppro": None,
         "a_color_ppro": "Caribbean",
-        "ui_hex": "#14b8a6",
-        "ui_fill": "#0f393b",
+        "ui_stroke": "#0CA678",
+        "ui_fill": "#C3FAE8",
+        "ui_wave": "#099268",
+        "ui_text": "#0B4F3A",
         "default_audio": "clean",
     },
     "AMBIENT_REC": {
-        "label": "Recorder / Boom",
+        "label": "Máy ghi âm / Boom",
         "short": "RECORDER",
         "v_prio": None,
         "a_prio": 30,
@@ -175,38 +194,44 @@ ROLE_DEFS = {
         "a_color_res": "Purple",
         "v_color_ppro": None,
         "a_color_ppro": "Lavender",
-        "ui_hex": "#a855f7",
-        "ui_fill": "#2e1a47",
+        "ui_stroke": "#7950F2",
+        "ui_fill": "#E5DBFF",
+        "ui_wave": "#6741D9",
+        "ui_text": "#3B2874",
         "default_audio": "clean",
     },
     "CAM_MAIN": {
         "label": "Máy chính (Cam A)",
-        "short": "CAM CHÍNH",
+        "short": "MÁY CHÍNH",
         "v_prio": 10,
         "a_prio": 80,
         "v_color_res": "Blue",
         "a_color_res": "Tan",
         "v_color_ppro": "Cerulean",
         "a_color_ppro": "Tan",
-        "ui_hex": "#3b82f6",
-        "ui_fill": "#172b4d",
+        "ui_stroke": "#339AF0",
+        "ui_fill": "#D0EBFF",
+        "ui_wave": "#1C7ED6",
+        "ui_text": "#183B56",
         "default_audio": "mute",
     },
     "CAM_SUB": {
         "label": "Máy phụ (Cam B/C)",
-        "short": "CAM PHỤ",
+        "short": "MÁY PHỤ",
         "v_prio": 20,
         "a_prio": 85,
         "v_color_res": "Orange",
         "a_color_res": "Tan",
         "v_color_ppro": "Mango",
         "a_color_ppro": "Tan",
-        "ui_hex": "#f97316",
-        "ui_fill": "#452310",
+        "ui_stroke": "#F76707",
+        "ui_fill": "#FFE8CC",
+        "ui_wave": "#E8590C",
+        "ui_text": "#5C2B0E",
         "default_audio": "mute",
     },
     "DRONE": {
-        "label": "Flycam / B-Roll",
+        "label": "Flycam / B-Roll S&Q",
         "short": "FLYCAM",
         "v_prio": 30,
         "a_prio": 88,
@@ -214,22 +239,24 @@ ROLE_DEFS = {
         "a_color_res": "Tan",
         "v_color_ppro": "Yellow",
         "a_color_ppro": "Tan",
-        "ui_hex": "#eab308",
-        "ui_fill": "#3d310c",
+        "ui_stroke": "#F08C00",
+        "ui_fill": "#FFF3BF",
+        "ui_wave": "#E67700",
+        "ui_text": "#5C3C00",
         "default_audio": "strip",
     },
 }
 
 AUDIO_SEG_TO_KEY = {
     "Giữ tiếng": "clean",
-    "Mute nháp": "mute",
+    "Tắt nháp": "mute",
     "Bỏ tiếng": "strip",
 }
 AUDIO_KEY_TO_SEG = {v: k for k, v in AUDIO_SEG_TO_KEY.items()}
 
 
 # ==============================================================================
-# THUẬT TOÁN NHẬN DIỆN THIẾT BỊ, DSP SYNC & BÙ CLOCK DRIFT
+# NHẬN DIỆN TÊN THƯ MỤC, TRÍCH KHUNG HÌNH THUMBNAIL & XỬ LÝ TÍN HIỆU SỐ DSP
 # ==============================================================================
 def strip_vn_accents(text: str) -> str:
     text = text.replace("đ", "d").replace("Đ", "D")
@@ -288,7 +315,7 @@ def classify_device_folder(folder_name: str, has_video_files: bool) -> tuple:
 
 
 def make_waveform_thumb(rms_env, in_sec: float = 0.0, out_sec: float = None, n_bins: int = 96) -> list:
-    """Nén đường bao RMS thật thành mảng gai sóng âm nhẹ để vẽ trực quan trên Mini-Timeline."""
+    """Nén đường bao RMS thật thành mảng gai sóng âm nhẹ để vẽ trực quan trên Timeline."""
     if rms_env is None or len(rms_env) == 0:
         return []
     s_idx = max(0, int(round(in_sec * ENV_SR)))
@@ -309,6 +336,28 @@ def make_waveform_thumb(rms_env, in_sec: float = 0.0, out_sec: float = None, n_b
         return [0.08] * len(vals)
     norm = np.clip(vals / p98, 0.07, 1.0)
     return [round(float(x), 3) for x in norm]
+
+
+def extract_video_ppm_thumb(path: Path, seek_sec: float = 0.5, w: int = 84, h: int = 48):
+    """Trích siêu tốc 1 khung hình PPM P6 từ video để hiển thị lên ô Kính lúp khi chạy hiệu ứng Sync."""
+    cmd = [
+        FFMPEG_BIN, "-v", "error", "-nostdin",
+        "-ss", f"{max(0.0, seek_sec):.2f}",
+        "-i", str(path),
+        "-frames:v", "1",
+        "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=0x2B303A",
+        "-f", "image2pipe", "-vcodec", "ppm", "pipe:1"
+    ]
+    try:
+        proc = subprocess.run(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            timeout=2.5, creationflags=WIN_NO_WINDOW
+        )
+        if proc.returncode == 0 and proc.stdout and proc.stdout.startswith(b"P6"):
+            return proc.stdout
+    except Exception:
+        pass
+    return None
 
 
 def format_tc(sec: float) -> str:
@@ -800,25 +849,126 @@ def resample_audio_drift_wav(src_path: Path, out_wav: Path, meta: dict, drift_sl
         return False
 
 
+# ==============================================================================
+# BỘ TỐI ƯU TIMELINE NGHIÊM NGẶT "1 MÁY = 1 TRACK" (CHỐNG ĐẺ TRACK PHỤ)
+# ==============================================================================
+def consolidate_folder_to_single_track(synced_clips: list, unsynced_clips: list, exact_fps: float):
+    """
+    Đảm bảo mỗi thư mục thiết bị chỉ nằm gọn trên ĐÚNG 1 TRACK DUY NHẤT:
+    1. Nếu 2 clip của cùng 1 máy lấn biên nhẹ (<= 2.0 giây do làm tròn frame hoặc dư pre-roll):
+       Tự động cắt khít biên nối (Butt-Splice Trim) không tạo Track mới.
+    2. Nếu 2 clip trùng giờ hoàn toàn (> 2.0 giây do file copy đúp hoặc khớp nhầm):
+       Giữ lại clip có điểm Z-Score * thời lượng cao hơn, đưa clip trùng về đuôi kiểm tra
+       của CHÍNH TRACK ĐÓ.
+    """
+    max_trim_frames = max(2, int(round(2.0 * exact_fps)))
+    min_keep_frames = max(2, int(round(0.4 * exact_fps)))
+
+    candidates = []
+    for c in synced_clips:
+        dur_sec = max(0.05, float(c["meta"]["duration"]))
+        st_f = int(c["st_f"])
+        slope = float(c.get("drift_slope", 0.0))
+        eff_dur_f = max(1, int(round(dur_sec * (1.0 + slope) * exact_fps)))
+        end_f = st_f + eff_dur_f
+        prio = (
+            1 if c.get("is_master") else 0,
+            float(c.get("z_score", 0.0)) * math.log1p(dur_sec),
+            -st_f,
+        )
+        candidates.append({
+            "orig": c,
+            "st_f": st_f,
+            "end_f": end_f,
+            "trim_in_sec": 0.0,
+            "trim_out_sec": dur_sec,
+            "was_trimmed": False,
+            "prio": prio,
+        })
+
+    candidates.sort(key=lambda x: x["prio"], reverse=True)
+    accepted = []
+    demoted = list(unsynced_clips)
+
+    for cand in candidates:
+        s = cand["st_f"]
+        e = cand["end_f"]
+        in_s = cand["trim_in_sec"]
+        out_s = cand["trim_out_sec"]
+        trimmed = False
+        conflict = False
+
+        for ex in accepted:
+            ex_s, ex_e = ex["st_f"], ex["end_f"]
+            if max(s, ex_s) < min(e, ex_e):
+                if ex_s <= s and (ex_e - s) <= max_trim_frames and (e - ex_e) >= min_keep_frames:
+                    delta_sec = (ex_e - s) / exact_fps
+                    s = ex_e
+                    in_s += delta_sec
+                    trimmed = True
+                elif e <= ex_e and (e - ex_s) <= max_trim_frames and (ex_s - s) >= min_keep_frames:
+                    delta_sec = (e - ex_s) / exact_fps
+                    e = ex_s
+                    out_s = max(in_s + 0.1, out_s - delta_sec)
+                    trimmed = True
+                else:
+                    conflict = True
+                    break
+
+        if not conflict and (e - s) >= min_keep_frames:
+            if any(max(s, ex["st_f"]) < min(e, ex["end_f"]) for ex in accepted):
+                conflict = True
+
+        if not conflict and (e - s) >= min_keep_frames:
+            cand["st_f"] = s
+            cand["end_f"] = e
+            cand["trim_in_sec"] = in_s
+            cand["trim_out_sec"] = out_s
+            cand["was_trimmed"] = trimmed
+            accepted.append(cand)
+            accepted.sort(key=lambda x: x["st_f"])
+        else:
+            c_orig = cand["orig"]
+            demoted.append({
+                "path": c_orig["path"],
+                "orig_path": c_orig.get("orig_path", c_orig["path"]),
+                "meta": c_orig["meta"],
+                "folder": c_orig.get("folder", ""),
+                "init_start_sec": c_orig.get("init_start_sec", 0.0),
+                "init_end_sec": c_orig.get("init_end_sec", c_orig["meta"]["duration"]),
+                "demote_reason": "Trùng giờ trên cùng máy -> Xếp gọn cuối Track",
+            })
+
+    return accepted, demoted
+
+
 def build_smart_microcut_segments(meta: dict, clip_rms: np.ndarray,
                                   base_start_frame: int, seq_dur_frames: int,
                                   drift_slope: float, seq_exact_fps: float,
                                   uid_alloc, z_score: float = 0.0,
-                                  drift_note: str = "") -> list:
+                                  drift_note: str = "",
+                                  init_start_sec: float = 0.0,
+                                  max_end_frame: int = None) -> list:
     n_drifts = int(abs(round(seq_dur_frames * drift_slope)))
     if n_drifts == 0 or abs(drift_slope) < 1e-9:
+        end_f = base_start_frame + seq_dur_frames
+        if max_end_frame is not None and end_f > max_end_frame:
+            end_f = max(base_start_frame + 1, max_end_frame)
+        out_s = min(meta["duration"], (end_f - base_start_frame) / seq_exact_fps)
         return [{
             "seg_uid": uid_alloc(),
             "meta": meta,
             "start_frame": base_start_frame,
-            "end_frame": base_start_frame + seq_dur_frames,
+            "end_frame": end_f,
             "in_sec": 0.0,
-            "out_sec": meta["duration"],
+            "out_sec": out_s,
             "speed_pct": None,
             "z_score": z_score,
             "drift_ppm": drift_slope * 1e6,
             "drift_note": drift_note,
-            "wf_thumb": make_waveform_thumb(clip_rms, 0.0, meta["duration"]),
+            "init_start_sec": init_start_sec,
+            "init_end_sec": init_start_sec + out_s,
+            "wf_thumb": make_waveform_thumb(clip_rms, 0.0, out_s),
         }]
 
     smooth_rms = uniform_filter1d(clip_rms, size=max(3, ENV_SR // 4)) if clip_rms is not None else None
@@ -848,18 +998,24 @@ def build_smart_microcut_segments(meta: dict, clip_rms: np.ndarray,
 
     cut_frames.append(seq_dur_frames)
     if len(cut_frames) <= 2:
+        end_f = base_start_frame + seq_dur_frames
+        if max_end_frame is not None and end_f > max_end_frame:
+            end_f = max(base_start_frame + 1, max_end_frame)
+        out_s = min(meta["duration"], (end_f - base_start_frame) / seq_exact_fps)
         return [{
             "seg_uid": uid_alloc(),
             "meta": meta,
             "start_frame": base_start_frame,
-            "end_frame": base_start_frame + seq_dur_frames,
+            "end_frame": end_f,
             "in_sec": 0.0,
-            "out_sec": meta["duration"],
+            "out_sec": out_s,
             "speed_pct": None,
             "z_score": z_score,
             "drift_ppm": drift_slope * 1e6,
             "drift_note": drift_note,
-            "wf_thumb": make_waveform_thumb(clip_rms, 0.0, meta["duration"]),
+            "init_start_sec": init_start_sec,
+            "init_end_sec": init_start_sec + out_s,
+            "wf_thumb": make_waveform_thumb(clip_rms, 0.0, out_s),
         }]
 
     m_segs = len(cut_frames) - 1
@@ -871,6 +1027,8 @@ def build_smart_microcut_segments(meta: dict, clip_rms: np.ndarray,
     segments = []
     for j in range(m_segs):
         st_f = max(0, base_start_frame + cut_frames[j] + deltas[j])
+        if max_end_frame is not None and st_f >= max_end_frame - 1:
+            break
         in_f = cut_frames[j]
         if j < m_segs - 1:
             next_st_f = max(st_f + 1, base_start_frame + cut_frames[j + 1] + deltas[j + 1])
@@ -884,6 +1042,10 @@ def build_smart_microcut_segments(meta: dict, clip_rms: np.ndarray,
             out_f = seq_dur_frames
             dur_f = max(1, out_f - in_f)
             end_f = st_f + dur_f
+
+        if max_end_frame is not None and end_f > max_end_frame:
+            end_f = max(st_f + 1, max_end_frame)
+            out_f = in_f + (end_f - st_f)
 
         in_sec = in_f / seq_exact_fps
         out_sec = min(meta["duration"], out_f / seq_exact_fps)
@@ -899,6 +1061,8 @@ def build_smart_microcut_segments(meta: dict, clip_rms: np.ndarray,
             "z_score": z_score,
             "drift_ppm": drift_slope * 1e6,
             "drift_note": f"Micro-Cut ({j + 1}/{m_segs})",
+            "init_start_sec": init_start_sec + in_sec,
+            "init_end_sec": init_start_sec + out_sec,
             "wf_thumb": make_waveform_thumb(clip_rms, in_sec, out_sec),
         })
 
@@ -943,7 +1107,7 @@ def allocate_non_overlapping_lanes(clips: list) -> list:
 
 
 # ==============================================================================
-# TRÌNH XUẤT FCP7 XML CHUẨN DUAL-NLE (DAVINCI RESOLVE & ADOBE PREMIERE PRO)
+# TRÌNH XUẤT FCP7 XML CHUẨN DUAL-NLE (HỖ TRỢ MÀU RIÊNG CHO CLIP B-ROLL CUỐI TRACK)
 # ==============================================================================
 def add_timeremap_filter(clipitem_el, speed_pct: float, media_type: str):
     flt = ET.SubElement(clipitem_el, "filter")
@@ -1055,7 +1219,7 @@ def build_fcp7_xml(output_xml: Path, seq_name: str, fps_key: str,
             ET.SubElement(a_el, "channelcount").text = str(meta["channels"])
 
     def create_clipitem(tr_el, c: dict, media_type: str,
-                        clip_enabled: bool, color_label: str, track_note: str,
+                        clip_enabled: bool, default_color: str, track_note: str,
                         xml_track_idx: int, xml_clip_idx: int,
                         ppro_chan_type: str = None, audio_src_ch: int = None):
         nonlocal clip_counter
@@ -1139,7 +1303,13 @@ def build_fcp7_xml(output_xml: Path, seq_name: str, fps_key: str,
                 "clipindex": xml_clip_idx,
             })
 
-        clip_post_meta.append((ci, color_label, track_note))
+        # Đổi màu hồng Pastel (Pink/Rose) riêng cho các clip B-Roll nằm ở cuối cùng của Track máy đó
+        if c.get("is_unsynced") and media_type == "video":
+            eff_color = "Rose" if is_ppro else "Pink"
+        else:
+            eff_color = default_color
+
+        clip_post_meta.append((ci, eff_color, track_note))
 
     vid_sec = ET.SubElement(media, "video")
     v_fmt = ET.SubElement(vid_sec, "format")
@@ -1163,7 +1333,7 @@ def build_fcp7_xml(output_xml: Path, seq_name: str, fps_key: str,
             create_clipitem(
                 tr_el, c, "video",
                 clip_enabled=tr_info.get("clip_enabled", True),
-                color_label=col,
+                default_color=col,
                 track_note=tr_info.get("track_name", ""),
                 xml_track_idx=v_xml_track_idx,
                 xml_clip_idx=c_idx,
@@ -1208,7 +1378,7 @@ def build_fcp7_xml(output_xml: Path, seq_name: str, fps_key: str,
                 create_clipitem(
                     tr_el, c, "audio",
                     clip_enabled=c_en,
-                    color_label=col,
+                    default_color=col,
                     track_note=t_name,
                     xml_track_idx=a_xml_track_idx,
                     xml_clip_idx=c_idx,
@@ -1234,7 +1404,7 @@ def build_fcp7_xml(output_xml: Path, seq_name: str, fps_key: str,
                         create_clipitem(
                             tr_el, c, "audio",
                             clip_enabled=c_en,
-                            color_label=col,
+                            default_color=col,
                             track_note=t_name,
                             xml_track_idx=a_xml_track_idx,
                             xml_clip_idx=c_idx,
@@ -1255,7 +1425,7 @@ def build_fcp7_xml(output_xml: Path, seq_name: str, fps_key: str,
                     create_clipitem(
                         tr_el, c, "audio",
                         clip_enabled=c_en,
-                        color_label=col,
+                        default_color=col,
                         track_note=mono_title,
                         xml_track_idx=a_xml_track_idx,
                         xml_clip_idx=c_idx,
@@ -1300,21 +1470,21 @@ def build_fcp7_xml(output_xml: Path, seq_name: str, fps_key: str,
 
 
 # ==============================================================================
-# KHUNG STUDIO MINI-TIMELINE TƯƠNG TÁC (VẼ SÓNG ÂM THẬT & SOI THÔNG SỐ CLIP)
+# TIMELINE PASTEL TƯƠNG TÁC + HIỆU ỨNG TRƯỢT KHỚP HÌNH & SÓNG ÂM TRỰC TIẾP
 # ==============================================================================
-class StudioMiniTimeline(ctk.CTkFrame):
-    HEADER_W = 178
+class PastelLiveTimeline(ctk.CTkFrame):
+    HEADER_W = 190
     RULER_H = 26
-    ROW_H = 34
-    ROW_GAP = 5
+    ROW_H = 38
+    ROW_GAP = 6
 
     def __init__(self, master, **kwargs):
         super().__init__(
             master,
-            fg_color=THEME["bg_card"],
+            fg_color=PASTEL["bg_card"],
             border_width=1,
-            border_color=THEME["border"],
-            corner_radius=14,
+            border_color=PASTEL["border_soft"],
+            corner_radius=16,
             **kwargs,
         )
         self.mode = "empty"
@@ -1332,32 +1502,45 @@ class StudioMiniTimeline(ctk.CTkFrame):
         self._drag_start_x = None
         self._drag_start_pan = 0.0
 
+        # Trạng thái hiệu ứng chuyển động khớp sóng âm (0.0 = trước Sync -> 1.0 = khớp chuẩn)
+        self.anim_progress = 1.0
+        self._anim_after_id = None
+        self._anim_start_ts = 0.0
+        self._anim_duration = 1.65
+        self._laser_flash_alpha = 0.0
+        self._scope_photo = None
+        self._scope_master_wf = []
+        self._scope_clip_wf = []
+        self._scope_info_title = "Kính lúp đối chiếu Hình & Sóng âm"
+        self._scope_info_sub = "Khi chạy Sync, sóng âm và khung hình của từng máy sẽ trượt khớp trực tiếp vào trục chuẩn"
+
         self._build_header()
+        self._build_live_scope_bar()
         self._build_canvas()
         self._build_inspector()
 
     def _build_header(self):
         hdr = ctk.CTkFrame(self, fg_color="transparent")
-        hdr.pack(fill="x", padx=14, pady=(10, 6))
+        hdr.pack(fill="x", padx=16, pady=(10, 4))
 
-        title_box = ctk.CTkFrame(hdr, fg_color="transparent")
-        title_box.pack(side="left")
+        left = ctk.CTkFrame(hdr, fg_color="transparent")
+        left.pack(side="left")
 
         ctk.CTkLabel(
-            title_box,
-            text="4. STUDIO MINI-TIMELINE & ĐỐI CHIẾU SÓNG ÂM",
+            left,
+            text="3. SƠ ĐỒ TIMELINE GỌN (1 MÁY = 1 TRACK) & HIỆU ỨNG KHỚP SÓNG",
             font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
-            text_color=THEME["text_main"],
+            text_color=PASTEL["text_main"],
         ).pack(side="left")
 
         self.badge_mode = ctk.CTkLabel(
-            title_box,
-            text="CHỜ CHỌN THƯ MỤC",
+            left,
+            text="CHỜ NẠP DỰ ÁN",
             font=ctk.CTkFont(family="Segoe UI", size=10, weight="bold"),
-            fg_color="#1e293b",
-            text_color=THEME["text_sub"],
-            corner_radius=6,
-            padx=8,
+            fg_color=PASTEL["lav_bg"],
+            text_color=PASTEL["lav_fg"],
+            corner_radius=8,
+            padx=10,
             pady=2,
         )
         self.badge_mode.pack(side="left", padx=(10, 0))
@@ -1365,31 +1548,48 @@ class StudioMiniTimeline(ctk.CTkFrame):
         ctrl = ctk.CTkFrame(hdr, fg_color="transparent")
         ctrl.pack(side="right")
 
+        self.btn_replay = ctk.CTkButton(
+            ctrl,
+            text="▶ Xem hiệu ứng khớp sóng",
+            width=162,
+            height=26,
+            corner_radius=8,
+            fg_color=PASTEL["sky_bg"],
+            hover_color="#BAE6FD",
+            text_color=PASTEL["sky_fg"],
+            text_color_disabled="#94A3B8",
+            font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"),
+            state="disabled",
+            command=self.play_sync_glide_animation,
+        )
+        self.btn_replay.pack(side="left", padx=(0, 14))
+
         self.sw_hide_scratch = ctk.CTkSwitch(
             ctrl,
-            text="Ẩn Track Tiếng Nháp",
+            text="Ẩn Track nháp",
             font=ctk.CTkFont(family="Segoe UI", size=11),
-            text_color=THEME["text_sub"],
-            progress_color=THEME["accent_cyan"],
+            text_color=PASTEL["text_sub"],
+            progress_color=PASTEL["primary"],
             command=self._on_toggle_hide_scratch,
         )
-        self.sw_hide_scratch.pack(side="left", padx=(0, 16))
+        self.sw_hide_scratch.pack(side="left", padx=(0, 14))
 
         ctk.CTkLabel(
             ctrl,
             text="Thu phóng:",
             font=ctk.CTkFont(family="Segoe UI", size=11),
-            text_color=THEME["text_sub"],
-        ).pack(side="left", padx=(0, 6))
+            text_color=PASTEL["text_sub"],
+        ).pack(side="left", padx=(0, 4))
 
         self.zoom_slider = ctk.CTkSlider(
             ctrl,
             from_=1.0,
             to=8.0,
             number_of_steps=70,
-            width=120,
-            button_color=THEME["accent_cyan"],
-            progress_color=THEME["accent_blue"],
+            width=110,
+            button_color=PASTEL["primary"],
+            progress_color="#91A7FF",
+            fg_color="#E2E8F0",
             command=self._on_zoom_slider,
         )
         self.zoom_slider.set(1.0)
@@ -1398,25 +1598,47 @@ class StudioMiniTimeline(ctk.CTkFrame):
         self.lbl_zoom = ctk.CTkLabel(
             ctrl,
             text="1.0x",
-            width=38,
+            width=36,
             font=ctk.CTkFont(family="Consolas", size=11, weight="bold"),
-            text_color=THEME["accent_cyan"],
+            text_color=PASTEL["primary"],
         )
         self.lbl_zoom.pack(side="left", padx=(4, 0))
+
+    def _build_live_scope_bar(self):
+        """Thanh Kính lúp đối chiếu khung hình Video + 2 dải sóng âm trượt khớp theo thời gian thực."""
+        bar = ctk.CTkFrame(
+            self,
+            fg_color=PASTEL["bg_well"],
+            border_width=1,
+            border_color=PASTEL["border_soft"],
+            corner_radius=10,
+            height=62,
+        )
+        bar.pack(fill="x", padx=16, pady=(2, 6))
+
+        self.scope_canvas = tk.Canvas(
+            bar,
+            bg=PASTEL["bg_well"],
+            highlightthickness=0,
+            bd=0,
+            height=58,
+        )
+        self.scope_canvas.pack(fill="x", expand=True, padx=4, pady=2)
+        self.scope_canvas.bind("<Configure>", lambda _e: self._redraw_scope_canvas())
 
     def _build_canvas(self):
         wrap = ctk.CTkFrame(
             self,
-            fg_color=THEME["bg_card_inner"],
-            corner_radius=10,
+            fg_color=PASTEL["bg_well"],
+            corner_radius=12,
             border_width=1,
-            border_color="#1e2638",
+            border_color=PASTEL["border_soft"],
         )
-        wrap.pack(fill="both", expand=True, padx=14, pady=(0, 6))
+        wrap.pack(fill="both", expand=True, padx=16, pady=(0, 6))
 
         self.canvas = tk.Canvas(
             wrap,
-            bg=THEME["bg_card_inner"],
+            bg=PASTEL["bg_well"],
             highlightthickness=0,
             bd=0,
             height=195,
@@ -1436,17 +1658,131 @@ class StudioMiniTimeline(ctk.CTkFrame):
         self.canvas.bind("<MouseWheel>", self._on_mouse_wheel)
 
     def _build_inspector(self):
-        insp = ctk.CTkFrame(self, fg_color="#111622", corner_radius=8, height=30)
-        insp.pack(fill="x", padx=14, pady=(0, 10))
+        insp = ctk.CTkFrame(self, fg_color="#F1EFE8", corner_radius=9, height=30)
+        insp.pack(fill="x", padx=16, pady=(0, 10))
 
         self.lbl_inspector = ctk.CTkLabel(
             insp,
-            text="💡 Mẹo: Kéo thả thư mục buổi quay vào cửa sổ để xem trước phân tầng Track. Sau khi Sync, rê hoặc bấm vào từng Clip để soi điểm khớp Z-Score & Clock Drift.",
+            text="💡 Mẹo: Mỗi thư mục thiết bị được tối ưu gọn thành 1 Track duy nhất. Sau khi Sync, bấm vào từng Clip để xem độ khớp Z-Score & Clock Drift.",
             font=ctk.CTkFont(family="Segoe UI", size=11),
-            text_color=THEME["text_sub"],
+            text_color=PASTEL["text_sub"],
             anchor="w",
         )
-        self.lbl_inspector.pack(fill="x", padx=10, pady=5)
+        self.lbl_inspector.pack(fill="x", padx=12, pady=5)
+
+    def update_live_scope_match(self, title: str, subtitle: str, master_wf: list, clip_wf: list,
+                                ppm_bytes=None, slide_ratio: float = 1.0):
+        """Cập nhật trực tiếp khung hình Video + 2 dải sóng âm trượt chập vào nhau trên thanh Kính lúp."""
+        self._scope_info_title = title
+        self._scope_info_sub = subtitle
+        self._scope_master_wf = master_wf or []
+        self._scope_clip_wf = clip_wf or []
+        if ppm_bytes:
+            try:
+                self._scope_photo = tk.PhotoImage(data=ppm_bytes)
+            except Exception:
+                self._scope_photo = None
+        else:
+            self._scope_photo = None
+        self._redraw_scope_canvas(slide_ratio=slide_ratio)
+
+    def _redraw_scope_canvas(self, slide_ratio: float = None):
+        c = self.scope_canvas
+        c.delete("all")
+        w = max(360, c.winfo_width())
+        h = 58
+        ratio = self.anim_progress if slide_ratio is None else slide_ratio
+
+        tx1, ty1, tx2, ty2 = 8, 5, 92, 53
+        c.create_rectangle(tx1, ty1, tx2, ty2, fill="#2B303A", outline="#CBD5E1", width=1)
+        if self._scope_photo is not None:
+            c.create_image((tx1 + tx2) // 2, (ty1 + ty2) // 2, image=self._scope_photo)
+        else:
+            c.create_rectangle(tx1 + 3, ty1 + 3, tx2 - 3, ty2 - 3, fill="#E0F2FE", outline="")
+            c.create_text((tx1 + tx2) // 2, (ty1 + ty2) // 2 - 5, text="🎬 / 🎙", fill="#0369A1", font=("Segoe UI", 12))
+            c.create_text((tx1 + tx2) // 2, ty2 - 11, text="LIVE SCOPE", fill="#0284C7", font=("Segoe UI", 6, "bold"))
+
+        info_x = 104
+        wave_x1 = min(430, max(270, int(w * 0.43)))
+        c.create_text(
+            info_x, 18, text=self._scope_info_title[:46],
+            anchor="w", fill=PASTEL["text_main"], font=("Segoe UI", 10, "bold")
+        )
+        c.create_text(
+            info_x, 39, text=self._scope_info_sub[:62],
+            anchor="w", fill=PASTEL["text_sub"], font=("Segoe UI", 9)
+        )
+
+        wx2 = w - 10
+        if wx2 - wave_x1 < 90:
+            return
+        c.create_rectangle(wave_x1, 5, wx2, h - 5, fill="#FFFFFF", outline="#DCE3EC", width=1)
+        mid_y = h // 2
+        c.create_line(wave_x1 + 1, mid_y, wx2 - 1, mid_y, fill="#E2E8F0", width=1)
+
+        m_wf = self._scope_master_wf if self._scope_master_wf else [0.25, 0.65, 0.9, 0.4, 0.75, 0.35, 0.85, 0.5] * 6
+        c_wf = self._scope_clip_wf if self._scope_clip_wf else m_wf
+
+        inner_w = (wx2 - wave_x1) - 16
+        n_pts = min(48, len(m_wf))
+        step_x = inner_w / max(1, n_pts)
+        shift_px = (1.0 - ratio) * 38.0 * math.cos(ratio * math.pi * 1.5)
+        locked = (ratio >= 0.97)
+
+        for i in range(n_pts):
+            bx = wave_x1 + 8 + i * step_x
+            amp_m = m_wf[min(len(m_wf) - 1, int((i / n_pts) * len(m_wf)))]
+            hm = max(2.0, amp_m * 18.0)
+            c.create_line(bx, mid_y - 2, bx, mid_y - 2 - hm, fill="#2F9E44", width=2)
+
+            cx_bar = bx + shift_px
+            if wave_x1 + 4 <= cx_bar <= wx2 - 4:
+                amp_c = c_wf[min(len(c_wf) - 1, int((i / n_pts) * len(c_wf)))]
+                hc = max(2.0, amp_c * 18.0)
+                col_c = "#10B981" if (locked and amp_c > 0.55) else "#3B82F6"
+                c.create_line(cx_bar, mid_y + 2, cx_bar, mid_y + 2 + hc, fill=col_c, width=2)
+
+        badge_txt = "✓ KHỚP KHUNG HÌNH" if locked else "⇄ ĐANG DÒ ĐỈNH SÓNG..."
+        badge_bg = "#DCFCE7" if locked else "#E0F2FE"
+        badge_fg = "#15803D" if locked else "#0369A1"
+        c.create_rectangle(wx2 - 126, 8, wx2 - 6, 23, fill=badge_bg, outline="")
+        c.create_text(wx2 - 66, 15, text=badge_txt, fill=badge_fg, font=("Segoe UI", 7, "bold"))
+
+    def play_sync_glide_animation(self):
+        """Kích hoạt hiệu ứng các cặp khối Hình + Sóng âm trượt mượt 60fps từ vị trí thô vào đúng Timecode khớp sóng."""
+        if self.mode != "synced":
+            return
+        if self._anim_after_id is not None:
+            self.after_cancel(self._anim_after_id)
+            self._anim_after_id = None
+
+        self.anim_progress = 0.0
+        self._laser_flash_alpha = 0.0
+        self._anim_start_ts = time.perf_counter()
+        self._tick_glide_animation()
+
+    def _tick_glide_animation(self):
+        elapsed = time.perf_counter() - self._anim_start_ts
+        t = min(1.0, elapsed / self._anim_duration)
+        eased = 1.0 - math.pow(1.0 - t, 3) * math.cos(t * math.pi * 0.85)
+        self.anim_progress = max(0.0, min(1.03, eased))
+
+        if 0.78 <= t <= 1.0:
+            self._laser_flash_alpha = math.sin(((t - 0.78) / 0.22) * math.pi)
+        else:
+            self._laser_flash_alpha = 0.0
+
+        self._redraw_scope_canvas(slide_ratio=min(1.0, t * 1.08))
+        self.redraw()
+
+        if t < 1.0:
+            self._anim_after_id = self.after(16, self._tick_glide_animation)
+        else:
+            self.anim_progress = 1.0
+            self._laser_flash_alpha = 0.0
+            self._anim_after_id = None
+            self._redraw_scope_canvas(slide_ratio=1.0)
+            self.redraw()
 
     def _on_toggle_hide_scratch(self):
         self.hide_scratch = bool(self.sw_hide_scratch.get())
@@ -1474,6 +1810,14 @@ class StudioMiniTimeline(ctk.CTkFrame):
         self.selected_clip = clicked
         if clicked:
             self._update_inspector_text(clicked, locked=True)
+            self.update_live_scope_match(
+                title=f"{clicked['name']}  •  {clicked['track_code']} ({clicked['folder']})",
+                subtitle=f"Vị trí chuẩn: {format_tc(clicked['start_sec'])} → {format_tc(clicked['end_sec'])}  |  Z-Score: {clicked.get('z_score', 0.0):.1f}",
+                master_wf=self._scope_master_wf,
+                clip_wf=clicked.get("wf_thumb", []),
+                ppm_bytes=clicked.get("ppm_thumb"),
+                slide_ratio=1.0,
+            )
         self.redraw()
 
     def _on_mouse_drag(self, event):
@@ -1492,7 +1836,7 @@ class StudioMiniTimeline(ctk.CTkFrame):
         hovered = self._hit_test(cx, cy)
         if self.selected_clip is None and hovered is not None:
             self._update_inspector_text(hovered, locked=False)
-        if self.mode == "synced":
+        if self.mode == "synced" and self._anim_after_id is None:
             self.redraw_playhead_only()
 
     def _on_mouse_leave(self, _event):
@@ -1523,34 +1867,35 @@ class StudioMiniTimeline(ctk.CTkFrame):
         return None
 
     def _update_inspector_text(self, info: dict, locked: bool):
-        pin = "📌 [Đang ghim] " if locked else "🔎 "
+        pin = "📌 [Đang chọn] " if locked else "🔎 "
         st_tc = format_tc(info["start_sec"])
         end_tc = format_tc(info["end_sec"])
         z_val = info.get("z_score", 0.0)
         if info.get("is_master"):
-            z_txt = "Track gốc chuẩn (Master)"
+            z_txt = "Track chuẩn làm mốc (Master)"
         elif info.get("is_unsynced"):
-            z_txt = "B-Roll / Không khớp âm"
+            reason = info.get("drift_note") or "B-Roll không tiếng -> Xếp gọn cuối Track máy này"
+            z_txt = reason
         else:
-            quality = "Rất cao" if z_val >= 14.0 else ("Tốt" if z_val >= 8.0 else "Trung bình")
+            quality = "Khớp tuyệt đối" if z_val >= 14.0 else ("Khớp tốt" if z_val >= 8.0 else "Khớp vừa")
             z_txt = f"Z-Score: {z_val:.1f} ({quality})"
 
         ppm = info.get("drift_ppm", 0.0)
         d_note = info.get("drift_note", "")
-        if abs(ppm) >= 1.0 and d_note:
+        if not info.get("is_unsynced") and abs(ppm) >= 1.0 and d_note:
             drift_txt = f"  |  Clock Drift: {ppm:+.1f} ppm ({d_note})"
-        elif abs(ppm) >= 1.0:
-            drift_txt = f"  |  Clock Drift: {ppm:+.1f} ppm (Ổn định)"
         else:
             drift_txt = ""
 
         self.lbl_inspector.configure(
-            text=f"{pin}{info['name']}   •   Track: {info['track_code']} ({info['folder']})   •   Vị trí: {st_tc} → {end_tc}   •   {z_txt}{drift_txt}",
-            text_color=THEME["text_main"],
+            text=f"{pin}{info['name']}   •   {info['track_code']} ({info['folder']})   •   {st_tc} → {end_tc}   •   {z_txt}{drift_txt}",
+            text_color=PASTEL["text_main"],
         )
 
     def set_preview_layout(self, v_rows: list, a_rows: list):
         self.mode = "preview"
+        self.anim_progress = 1.0
+        self.btn_replay.configure(state="disabled")
         self.selected_clip = None
         self.video_tracks = v_rows
         self.audio_tracks = a_rows
@@ -1561,17 +1906,23 @@ class StudioMiniTimeline(ctk.CTkFrame):
         self.zoom_slider.set(1.0)
         self.lbl_zoom.configure(text="1.0x")
         self.badge_mode.configure(
-            text="XEM TRƯỚC CẤU TRÚC TRACK",
-            fg_color="#1e3a5f",
-            text_color=THEME["accent_cyan"],
+            text=f"GỌN {len(v_rows)}V + {len(a_rows)}A (1 MÁY = 1 TRACK)",
+            fg_color=PASTEL["sky_bg"],
+            text_color=PASTEL["sky_fg"],
         )
-        self.lbl_inspector.configure(
-            text="✨ Cấu trúc Track đã tự động phân tầng! Bạn có thể đổi Vai trò hoặc bật/tắt Mute nháp ở Thẻ 3 trước khi bấm BẮT ĐẦU SYNC.",
-            text_color=THEME["text_sub"],
+        self.update_live_scope_match(
+            title=f"Sẵn sàng đồng bộ {len(v_rows)} Track Hình & {len(a_rows)} Track Tiếng",
+            subtitle="Mỗi máy quay đã được gom gọn vào đúng 1 Track duy nhất — Bấm BẮT ĐẦU ĐỒNG BỘ để chạy khớp sóng",
+            master_wf=[],
+            clip_wf=[],
+            ppm_bytes=None,
+            slide_ratio=0.0,
         )
         self.redraw()
 
-    def set_synced_data(self, v_tracks: list, a_tracks: list, total_sec: float, unsynced_start_sec=None):
+    def set_synced_data(self, v_tracks: list, a_tracks: list, total_sec: float,
+                        unsynced_start_sec=None, master_wf: list = None,
+                        hero_clip: dict = None, animate: bool = True):
         self.mode = "synced"
         self.selected_clip = None
         self.video_tracks = v_tracks
@@ -1579,16 +1930,28 @@ class StudioMiniTimeline(ctk.CTkFrame):
         self.total_sec = max(10.0, float(total_sec))
         self.unsynced_start_sec = unsynced_start_sec
         self.pan_px = 0.0
+        self.btn_replay.configure(state="normal")
         self.badge_mode.configure(
-            text="ĐÃ KHỚP SÓNG ÂM CHUẨN FRAME",
-            fg_color="#064e3b",
-            text_color="#34d399",
+            text=f"ĐÃ KHỚP CHUẨN • {len(v_tracks)}V + {len(a_tracks)}A",
+            fg_color=PASTEL["mint_bg"],
+            text_color=PASTEL["mint_fg"],
         )
-        self.lbl_inspector.configure(
-            text="✅ Đồng bộ hoàn tất! Rê chuột hoặc bấm vào bất kỳ Clip nào bên trên để đối chiếu vạch sóng âm, Z-Score & Clock Drift (Ctrl + Lăn chuột để Zoom).",
-            text_color="#a7f3d0",
-        )
-        self.redraw()
+        if master_wf:
+            self._scope_master_wf = master_wf
+        if hero_clip:
+            self.update_live_scope_match(
+                title=f"Đã khớp sóng & hình: {hero_clip['name']} ({hero_clip['folder']})",
+                subtitle=f"Khóa chính xác tại {format_tc(hero_clip['start_sec'])}  |  Z-Score: {hero_clip.get('z_score', 0.0):.1f}",
+                master_wf=self._scope_master_wf,
+                clip_wf=hero_clip.get("wf_thumb", []),
+                ppm_bytes=hero_clip.get("ppm_thumb"),
+                slide_ratio=0.0 if animate else 1.0,
+            )
+        if animate:
+            self.play_sync_glide_animation()
+        else:
+            self.anim_progress = 1.0
+            self.redraw()
 
     def redraw_playhead_only(self):
         self.canvas.delete("playhead_overlay")
@@ -1604,16 +1967,16 @@ class StudioMiniTimeline(ctk.CTkFrame):
         t_sec = (rel_x / virtual_w) * self.total_sec
         self.canvas.create_line(
             self.hover_x, 0, self.hover_x, h,
-            fill="#34d399", width=1, dash=(3, 2), tags="playhead_overlay"
+            fill="#16A34A", width=1, dash=(4, 2), tags="playhead_overlay"
         )
         tc_str = format_tc(t_sec)
-        bx = min(w - 36, max(self.HEADER_W + 30, self.hover_x))
+        bx = min(w - 38, max(self.HEADER_W + 32, self.hover_x))
         self.canvas.create_rectangle(
-            bx - 28, 3, bx + 28, 19,
-            fill="#065f46", outline="#34d399", width=1, tags="playhead_overlay"
+            bx - 30, 3, bx + 30, 19,
+            fill="#DCFCE7", outline="#16A34A", width=1, tags="playhead_overlay"
         )
         self.canvas.create_text(
-            bx, 11, text=tc_str, fill="#ecfdf5",
+            bx, 11, text=tc_str, fill="#14532D",
             font=("Consolas", 8, "bold"), tags="playhead_overlay"
         )
 
@@ -1628,14 +1991,14 @@ class StudioMiniTimeline(ctk.CTkFrame):
             self.canvas.configure(scrollregion=(0, 0, w, h))
             self.canvas.create_text(
                 w // 2, h // 2 - 10,
-                text="CHƯA NẠP THƯ MỤC BUỔI QUAY",
-                fill=THEME["text_sub"],
+                text="CHƯA CHỌN THƯ MỤC BUỔI QUAY",
+                fill=PASTEL["text_main"],
                 font=("Segoe UI", 12, "bold"),
             )
             self.canvas.create_text(
                 w // 2, h // 2 + 14,
-                text="Kéo thả thư mục gốc (chứa các folder Mixer, Mic cài áo, Cam_A, Cam_B...) vào cửa sổ hoặc bấm Chọn thư mục ở Thẻ 1",
-                fill=THEME["text_muted"],
+                text="Kéo thả thư mục dự án (gồm các folder Mixer, Mic cài áo, Cam_A, Cam_B...) vào cửa sổ để bắt đầu",
+                fill=PASTEL["text_sub"],
                 font=("Segoe UI", 10),
             )
             return
@@ -1644,13 +2007,11 @@ class StudioMiniTimeline(ctk.CTkFrame):
         vis_a = [t for t in self.audio_tracks if not (self.hide_scratch and t.get("is_muted"))]
 
         top_pad = 8
-        n_v = len(vis_v)
-        n_a = len(vis_a)
         content_h = (
             top_pad
-            + n_v * (self.ROW_H + self.ROW_GAP)
+            + len(vis_v) * (self.ROW_H + self.ROW_GAP)
             + self.RULER_H + 6
-            + n_a * (self.ROW_H + self.ROW_GAP)
+            + len(vis_a) * (self.ROW_H + self.ROW_GAP)
             + 12
         )
         self._content_h = max(h, content_h)
@@ -1662,18 +2023,16 @@ class StudioMiniTimeline(ctk.CTkFrame):
         def sec_to_x(sec_val: float) -> float:
             return self.HEADER_W + (sec_val / max(1e-3, self.total_sec)) * virtual_w - self.pan_px
 
-        self.canvas.create_rectangle(0, 0, self.HEADER_W, self._content_h, fill="#131825", outline="")
-        self.canvas.create_line(self.HEADER_W, 0, self.HEADER_W, self._content_h, fill="#283248", width=1)
-
+        self.canvas.create_rectangle(0, 0, w, self._content_h, fill=PASTEL["bg_well"], outline="")
         if self.mode == "synced" and self.unsynced_start_sec is not None:
             ux = max(float(self.HEADER_W), sec_to_x(self.unsynced_start_sec))
             if ux < w:
-                self.canvas.create_rectangle(ux, 0, w, self._content_h, fill="#191322", outline="")
-                self.canvas.create_line(ux, 0, ux, self._content_h, fill="#db2777", width=1, dash=(4, 3))
-                if ux + 70 < w:
+                self.canvas.create_rectangle(ux, 0, w, self._content_h, fill="#FDF2F8", outline="")
+                self.canvas.create_line(ux, 0, ux, self._content_h, fill="#F472B6", width=1, dash=(4, 3))
+                if ux + 95 < w:
                     self.canvas.create_text(
-                        ux + 8, 12, text="UNSYNCED B-ROLL", anchor="w",
-                        fill="#f472b6", font=("Segoe UI", 8, "bold")
+                        ux + 8, 12, text="VÙNG B-ROLL CUỐI TRACK", anchor="w",
+                        fill="#BE185D", font=("Segoe UI", 8, "bold")
                     )
 
         if self.mode == "synced":
@@ -1683,83 +2042,113 @@ class StudioMiniTimeline(ctk.CTkFrame):
         else:
             tick_step = 20
 
+        t_cur = 0.0
+        tick_positions = []
+        while t_cur <= self.total_sec + 1e-3:
+            tx = sec_to_x(t_cur)
+            if self.HEADER_W + 4 <= tx <= w - 8:
+                self.canvas.create_line(tx, 0, tx, self._content_h, fill="#EAE6DD", width=1)
+                tick_positions.append((tx, t_cur))
+            t_cur += tick_step
+
+        uid_video_centers = {}
+        laser_lock_xs = []
+
         y_cursor = top_pad
         for tr in vis_v:
-            self._draw_track_row(tr, y_cursor, w, sec_to_x)
+            self._draw_track_row(tr, y_cursor, w, sec_to_x, is_video=True,
+                                 uid_centers=uid_video_centers, laser_xs=laser_lock_xs)
             y_cursor += self.ROW_H + self.ROW_GAP
 
         ruler_y1 = y_cursor + 1
         ruler_y2 = ruler_y1 + self.RULER_H
-        self.canvas.create_rectangle(0, ruler_y1, w, ruler_y2, fill="#0d111a", outline="#242e42")
-        self.canvas.create_text(
-            12, (ruler_y1 + ruler_y2) // 2,
-            text="VIDEO ▲  │  ▼ AUDIO",
-            anchor="w",
-            fill="#64748b",
-            font=("Segoe UI", 8, "bold"),
-        )
-
-        t_cur = 0.0
-        while t_cur <= self.total_sec + 1e-3:
-            tx = sec_to_x(t_cur)
-            if self.HEADER_W + 4 <= tx <= w - 8:
-                self.canvas.create_line(tx, 0, tx, self._content_h, fill="#192030", width=1)
-                self.canvas.create_line(tx, ruler_y1, tx, ruler_y1 + 6, fill="#475569", width=1)
-                self.canvas.create_line(tx, ruler_y2 - 6, tx, ruler_y2, fill="#475569", width=1)
-                lbl = format_tc(t_cur) if self.mode == "synced" else ""
-                if lbl:
-                    self.canvas.create_text(
-                        tx + 3, (ruler_y1 + ruler_y2) // 2,
-                        text=lbl, anchor="w", fill="#94a3b8", font=("Consolas", 8)
-                    )
-            t_cur += tick_step
+        self.canvas.create_rectangle(0, ruler_y1, w, ruler_y2, fill="#EFECE4", outline="#DFDBD0")
+        for tx, t_val in tick_positions:
+            self.canvas.create_line(tx, ruler_y1, tx, ruler_y1 + 5, fill="#94A3B8", width=1)
+            self.canvas.create_line(tx, ruler_y2 - 5, tx, ruler_y2, fill="#94A3B8", width=1)
+            if self.mode == "synced":
+                self.canvas.create_text(
+                    tx + 3, (ruler_y1 + ruler_y2) // 2,
+                    text=format_tc(t_val), anchor="w", fill="#475569", font=("Consolas", 8)
+                )
 
         y_cursor = ruler_y2 + 5
         for tr in vis_a:
-            self._draw_track_row(tr, y_cursor, w, sec_to_x)
+            self._draw_track_row(tr, y_cursor, w, sec_to_x, is_video=False,
+                                 uid_centers=uid_video_centers, laser_xs=laser_lock_xs)
             y_cursor += self.ROW_H + self.ROW_GAP
 
+        if self._laser_flash_alpha > 0.08 and laser_lock_xs:
+            for lx in laser_lock_xs[:18]:
+                if self.HEADER_W + 4 < lx < w - 4:
+                    self.canvas.create_line(
+                        lx, top_pad, lx, y_cursor,
+                        fill="#10B981", width=2, dash=(3, 2)
+                    )
+
         self._redraw_left_headers_mask(vis_v, vis_a, top_pad, ruler_y1, ruler_y2)
-        if self.mode == "synced" and self.hover_x is not None:
+        if self.mode == "synced" and self.hover_x is not None and self._anim_after_id is None:
             self.redraw_playhead_only()
 
-    def _draw_track_row(self, tr: dict, y1: int, canvas_w: int, sec_to_x):
+    def _draw_track_row(self, tr: dict, y1: int, canvas_w: int, sec_to_x,
+                        is_video: bool, uid_centers: dict, laser_xs: list):
         y2 = y1 + self.ROW_H
         is_muted = tr.get("is_muted", False)
-        row_bg = "#121620" if is_muted else "#151b28"
-        self.canvas.create_rectangle(self.HEADER_W + 1, y1, canvas_w, y2, fill=row_bg, outline="")
+        row_bg = "#F3F1EC" if is_muted else "#FFFFFF"
+        self.canvas.create_rectangle(self.HEADER_W + 1, y1, canvas_w, y2, fill=row_bg, outline="#ECE8DF")
 
-        stroke = "#57534e" if is_muted else tr.get("ui_hex", "#3b82f6")
-        fill_bg = "#1c1917" if is_muted else tr.get("ui_fill", "#172b4d")
-        wave_col = "#78716c" if is_muted else stroke
+        p = self.anim_progress
+        mute_visual = is_muted and (p >= 0.92)
 
         for clip in tr.get("clips", []):
-            x1 = sec_to_x(clip["start_sec"])
-            x2 = sec_to_x(clip["end_sec"])
+            s_init = clip.get("init_start_sec", clip["start_sec"])
+            e_init = clip.get("init_end_sec", clip["end_sec"])
+            cur_s = s_init + (clip["start_sec"] - s_init) * p
+            cur_e = e_init + (clip["end_sec"] - e_init) * p
+
+            x1 = sec_to_x(cur_s)
+            x2 = sec_to_x(cur_e)
             if x2 < self.HEADER_W + 1 or x1 > canvas_w:
                 continue
             cx1 = max(float(self.HEADER_W + 2), x1)
-            cx2 = min(float(canvas_w - 2), max(cx1 + 3.0, x2))
+            cx2 = min(float(canvas_w - 2), max(cx1 + 4.0, x2))
             cw = cx2 - cx1
 
+            is_unsync = clip.get("is_unsynced", False)
+            if mute_visual:
+                fill_col, stroke_col, wave_col, txt_col = "#EFECE6", "#B8B2A6", "#A8A29E", "#78716C"
+            elif is_unsync:
+                fill_col, stroke_col, wave_col, txt_col = "#FCE7F3", "#EC4899", "#DB2777", "#831843"
+            else:
+                fill_col = tr.get("ui_fill", "#D0EBFF")
+                stroke_col = tr.get("ui_stroke", "#339AF0")
+                wave_col = tr.get("ui_wave", "#1C7ED6")
+                txt_col = tr.get("ui_text", "#183B56")
+
             is_sel = (self.selected_clip is clip)
-            out_col = "#ffffff" if is_sel else stroke
-            out_w = 2 if is_sel else 1
+            out_w = 2 if (is_sel or (0.01 < p < 0.99 and not clip.get("is_master"))) else 1
+            out_col = "#2B303A" if is_sel else stroke_col
 
             self.canvas.create_rectangle(
                 cx1, y1 + 2, cx2, y2 - 2,
-                fill=fill_bg, outline=out_col, width=out_w
-            )
-            self.canvas.create_rectangle(
-                cx1 + 1, y1 + 2, cx2 - 1, y1 + 5,
-                fill=stroke, outline=""
+                fill=fill_col, outline=out_col, width=out_w
             )
 
+            if is_video:
+                self.canvas.create_rectangle(cx1 + 1, y1 + 2, cx2 - 1, y1 + 8, fill=stroke_col, outline="")
+                if cw >= 24:
+                    hole_x = cx1 + 5
+                    while hole_x < cx2 - 6:
+                        self.canvas.create_rectangle(hole_x, y1 + 4, hole_x + 4, y1 + 6, fill="#FFFFFF", outline="")
+                        hole_x += 10
+            else:
+                self.canvas.create_rectangle(cx1 + 1, y1 + 2, cx2 - 1, y1 + 5, fill=stroke_col, outline="")
+
             wf = clip.get("wf_thumb")
-            if wf and cw >= 10.0:
+            if wf and cw >= 12.0:
                 n_bars = min(len(wf), max(4, int(cw // 4)))
-                max_bar_h = self.ROW_H - 12
-                base_y = y2 - 4
+                max_bar_h = (self.ROW_H - 16) if is_video else (self.ROW_H - 13)
+                base_y = y2 - 3
                 step_px = (cw - 4.0) / n_bars
                 for b_i in range(n_bars):
                     src_idx = min(len(wf) - 1, int((b_i / n_bars) * len(wf)))
@@ -1768,1537 +2157,48 @@ class StudioMiniTimeline(ctk.CTkFrame):
                     bx = cx1 + 2.0 + b_i * step_px + step_px * 0.5
                     self.canvas.create_line(
                         bx, base_y, bx, base_y - bh,
-                        fill=wave_col, width=2 if step_px > 3.2 else 1
+                        fill=wave_col, width=2 if step_px > 3.4 else 1
                     )
 
-            if cw >= 46.0:
+            if cw >= 48.0:
                 max_chars = max(5, int((cw - 10) // 6.5))
                 disp_name = clip["name"]
                 if len(disp_name) > max_chars:
                     disp_name = disp_name[:max_chars - 2] + ".."
-                txt_col = "#a8a29e" if is_muted else "#f8fafc"
+                ty = (y1 + 15) if is_video else (y1 + 12)
                 self.canvas.create_text(
-                    cx1 + 5, y1 + 12,
+                    cx1 + 5, ty,
                     text=disp_name, anchor="w",
                     fill=txt_col, font=("Segoe UI", 8, "bold")
                 )
+
+            uid = clip.get("seg_uid")
+            mid_cx = 0.5 * (cx1 + cx2)
+            if uid is not None:
+                if is_video:
+                    uid_centers[uid] = (mid_cx, y2 - 2, stroke_col)
+                    if not is_unsync:
+                        laser_xs.append(cx1 + min(18.0, cw * 0.3))
+                elif uid in uid_centers and (0.01 < p < 0.99 or is_sel):
+                    vx, vy, vcol = uid_centers[uid]
+                    if abs(vx - mid_cx) < 6.0:
+                        self.canvas.create_line(
+                            vx, vy, mid_cx, y1 + 2,
+                            fill=vcol, width=1, dash=(2, 2)
+                        )
 
             if self.mode == "synced":
                 self.hit_boxes.append((cx1, y1 + 2, cx2, y2 - 2, clip))
 
     def _redraw_left_headers_mask(self, vis_v, vis_a, top_pad, ruler_y1, ruler_y2):
-        self.canvas.create_rectangle(0, 0, self.HEADER_W, self._content_h, fill="#131825", outline="")
-        self.canvas.create_line(self.HEADER_W, 0, self.HEADER_W, self._content_h, fill="#283248", width=1)
+        self.canvas.create_rectangle(0, 0, self.HEADER_W, self._content_h, fill="#EFECE6", outline="")
+        self.canvas.create_line(self.HEADER_W, 0, self.HEADER_W, self._content_h, fill="#D8D3C8", width=1)
 
-        self.canvas.create_rectangle(0, ruler_y1, self.HEADER_W, ruler_y2, fill="#0d111a", outline="#242e42")
+        self.canvas.create_rectangle(0, ruler_y1, self.HEADER_W, ruler_y2, fill="#E5E0D5", outline="#D5CFC2")
         self.canvas.create_text(
             12, (ruler_y1 + ruler_y2) // 2,
-            text="VIDEO ▲  │  ▼ AUDIO",
-            anchor="w", fill="#64748b", font=("Segoe UI", 8, "bold")
+            text="HÌNH ▲  │  ▼ TIẾNG",
+            anchor="w", fill="#475569", font=("Segoe UI", 8, "bold")
         )
 
-        y_cur = top_pad
-        for tr in vis_v:
-            self._draw_single_header_cell(tr, y_cur)
-            y_cur += self.ROW_H + self.ROW_GAP
-
-        y_cur = ruler_y2 + 5
-        for tr in vis_a:
-            self._draw_single_header_cell(tr, y_cur)
-            y_cur += self.ROW_H + self.ROW_GAP
-
-    def _draw_single_header_cell(self, tr: dict, y1: int):
-        y2 = y1 + self.ROW_H
-        ym = (y1 + y2) // 2
-        is_muted = tr.get("is_muted", False)
-        badge_col = "#57534e" if is_muted else tr.get("ui_hex", "#3b82f6")
-
-        self.canvas.create_rectangle(8, y1 + 6, 40, y2 - 6, fill=badge_col, outline="")
-        self.canvas.create_text(
-            24, ym, text=tr["code"],
-            fill="#ffffff", font=("Segoe UI", 9, "bold")
-        )
-
-        title = tr["folder"]
-        if len(title) > 15:
-            title = title[:13] + ".."
-        self.canvas.create_text(
-            47, ym - 5, text=title, anchor="w",
-            fill="#94a3b8" if is_muted else "#e2e8f0",
-            font=("Segoe UI", 9, "bold")
-        )
-        sub_lbl = "🔇 Scratch Muted" if is_muted else tr.get("role_short", "")
-        self.canvas.create_text(
-            47, ym + 8, text=sub_lbl, anchor="w",
-            fill="#ef4444" if is_muted else "#64748b",
-            font=("Segoe UI", 7, "bold")
-        )
-
-
-# ==============================================================================
-# CỬA SỔ CHÍNH BENTO DARK STUDIO + MINI-TIMELINE
-# ==============================================================================
-class AudioSyncBentoApp(BaseAppWindow):
-    def __init__(self):
-        ctk.set_appearance_mode("Dark")
-        ctk.set_default_color_theme("blue")
-        super().__init__()
-
-        self.title(f"AudioSync Pro {APP_VERSION} — DaVinci Resolve & Adobe Premiere Pro")
-        self.geometry("1160x840")
-        self.minsize(980, 720)
-        self.configure(fg_color=THEME["bg_root"])
-
-        self.project_dir = tk.StringVar()
-        self.master_folder = tk.StringVar(value="Chưa chọn dự án")
-        self.fps_choice = tk.StringVar(value="Auto")
-        self.nle_seg_var = tk.StringVar(value="Cả Resolve + Premiere")
-        self.drift_mode_label = tk.StringVar(value=list(DRIFT_MODES.keys())[0])
-        self.min_drift_minutes = tk.StringVar(value="5")
-        self.scratch_mode_label = tk.StringVar(value=list(SCRATCH_MUTE_MODES.keys())[0])
-        self.z_thresh = tk.DoubleVar(value=8.0)
-
-        self.folder_configs = {}
-        self.log_lines = []
-        self.log_win = None
-        self.log_textbox = None
-        self.last_export_dir = None
-        self.is_running = False
-
-        self._load_prefs()
-        self._build_bento_ui()
-        self._setup_drag_and_drop()
-        self.protocol("WM_DELETE_WINDOW", self._on_close)
-
-    def _load_prefs(self):
-        if not PREFS_FILE.is_file():
-            return
-        try:
-            data = json.loads(PREFS_FILE.read_text(encoding="utf-8"))
-            if data.get("nle_seg") in NLE_SEGMENT_MAP:
-                self.nle_seg_var.set(data["nle_seg"])
-            if data.get("fps") in (["Auto"] + list(FPS_PRESETS.keys())):
-                self.fps_choice.set(data["fps"])
-            if data.get("drift_mode") in DRIFT_MODES:
-                self.drift_mode_label.set(data["drift_mode"])
-            if data.get("min_drift") in ("3", "5", "10", "15"):
-                self.min_drift_minutes.set(data["min_drift"])
-            if data.get("scratch_mode") in SCRATCH_MUTE_MODES:
-                self.scratch_mode_label.set(data["scratch_mode"])
-            if isinstance(data.get("z_thresh"), (int, float)):
-                self.z_thresh.set(max(5.0, min(15.0, float(data["z_thresh"]))))
-        except Exception:
-            pass
-
-    def _save_prefs(self):
-        try:
-            payload = {
-                "nle_seg": self.nle_seg_var.get(),
-                "fps": self.fps_choice.get(),
-                "drift_mode": self.drift_mode_label.get(),
-                "min_drift": self.min_drift_minutes.get(),
-                "scratch_mode": self.scratch_mode_label.get(),
-                "z_thresh": round(float(self.z_thresh.get()), 1),
-            }
-            PREFS_FILE.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        except Exception:
-            pass
-
-    def _on_close(self):
-        self._save_prefs()
-        self.destroy()
-
-    def _build_bento_ui(self):
-        self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(0, weight=0)
-        self.grid_rowconfigure(1, weight=0)
-        self.grid_rowconfigure(2, weight=2)
-        self.grid_rowconfigure(3, weight=3)
-
-        # === TOP HEADER BAR ===
-        top_bar = ctk.CTkFrame(self, fg_color="transparent")
-        top_bar.grid(row=0, column=0, sticky="ew", padx=16, pady=(12, 6))
-
-        brand = ctk.CTkFrame(top_bar, fg_color="transparent")
-        brand.pack(side="left")
-
-        ctk.CTkLabel(
-            brand,
-            text="⚡ AudioSync Pro",
-            font=ctk.CTkFont(family="Segoe UI", size=20, weight="bold"),
-            text_color=THEME["text_main"],
-        ).pack(side="left")
-
-        ctk.CTkLabel(
-            brand,
-            text="BENTO STUDIO • DUAL-NLE",
-            font=ctk.CTkFont(family="Segoe UI", size=10, weight="bold"),
-            fg_color="#1e293b",
-            text_color=THEME["accent_cyan"],
-            corner_radius=6,
-            padx=8,
-            pady=3,
-        ).pack(side="left", padx=(10, 0))
-
-        top_actions = ctk.CTkFrame(top_bar, fg_color="transparent")
-        top_actions.pack(side="right")
-
-        self.btn_open_xml_dir = ctk.CTkButton(
-            top_actions,
-            text="📂 Mở thư mục XML",
-            width=145,
-            height=30,
-            corner_radius=8,
-            fg_color="#065f46",
-            hover_color="#047857",
-            text_color="#ecfdf5",
-            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
-            state="disabled",
-            command=self._open_exported_folder,
-        )
-        self.btn_open_xml_dir.pack(side="left", padx=(0, 8))
-
-        ctk.CTkButton(
-            top_actions,
-            text="📋 Nhật ký kỹ thuật",
-            width=145,
-            height=30,
-            corner_radius=8,
-            fg_color=THEME["bg_card"],
-            hover_color=THEME["bg_row_hover"],
-            border_width=1,
-            border_color=THEME["border"],
-            text_color=THEME["text_sub"],
-            font=ctk.CTkFont(family="Segoe UI", size=12),
-            command=self.toggle_log_window,
-        ).pack(side="left")
-
-        # === ROW 1: CARD 1 & CARD 2 ===
-        row1 = ctk.CTkFrame(self, fg_color="transparent")
-        row1.grid(row=1, column=0, sticky="ew", padx=16, pady=4)
-        row1.grid_columnconfigure(0, weight=11)
-        row1.grid_columnconfigure(1, weight=10)
-
-        card1 = ctk.CTkFrame(
-            row1,
-            fg_color=THEME["bg_card"],
-            border_width=1,
-            border_color=THEME["border"],
-            corner_radius=14,
-        )
-        card1.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
-
-        c1_hdr = ctk.CTkFrame(card1, fg_color="transparent")
-        c1_hdr.pack(fill="x", padx=14, pady=(10, 6))
-        ctk.CTkLabel(
-            c1_hdr,
-            text="1. THƯ MỤC BUỔI QUAY & MỐC ĐỒNG BỘ",
-            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
-            text_color=THEME["text_main"],
-        ).pack(side="left")
-
-        dnd_hint = "Hỗ trợ Kéo & Thả thư mục" if self.TkdndVersion else "Chọn thư mục gốc dự án"
-        self.lbl_folder_summary = ctk.CTkLabel(
-            c1_hdr,
-            text=dnd_hint,
-            font=ctk.CTkFont(family="Segoe UI", size=11),
-            text_color=THEME["accent_cyan"],
-        )
-        self.lbl_folder_summary.pack(side="right")
-
-        self.drop_zone = ctk.CTkFrame(
-            card1,
-            fg_color=THEME["bg_card_inner"],
-            border_width=1,
-            border_color="#2b364f",
-            corner_radius=10,
-        )
-        self.drop_zone.pack(fill="x", padx=14, pady=(0, 8))
-
-        self.lbl_proj_path = ctk.CTkLabel(
-            self.drop_zone,
-            text="📁 Kéo thả thư mục dự án vào đây hoặc bấm nút bên phải...",
-            font=ctk.CTkFont(family="Segoe UI", size=12),
-            text_color=THEME["text_sub"],
-            anchor="w",
-        )
-        self.lbl_proj_path.pack(side="left", fill="x", expand=True, padx=12, pady=10)
-
-        ctk.CTkButton(
-            self.drop_zone,
-            text="Chọn thư mục...",
-            width=128,
-            height=32,
-            corner_radius=8,
-            fg_color=THEME["accent_blue"],
-            hover_color=THEME["accent_blue_hover"],
-            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
-            command=self.browse_project,
-        ).pack(side="right", padx=8, pady=7)
-
-        c1_opts = ctk.CTkFrame(card1, fg_color="transparent")
-        c1_opts.pack(fill="x", padx=14, pady=(0, 12))
-
-        ctk.CTkLabel(
-            c1_opts,
-            text="Track chuẩn (Master):",
-            font=ctk.CTkFont(family="Segoe UI", size=12),
-            text_color=THEME["text_sub"],
-        ).pack(side="left", padx=(0, 8))
-
-        self.master_menu = ctk.CTkOptionMenu(
-            c1_opts,
-            variable=self.master_folder,
-            values=["Chưa chọn dự án"],
-            width=210,
-            height=30,
-            corner_radius=8,
-            fg_color=THEME["bg_row"],
-            button_color="#2b354a",
-            button_hover_color="#37435e",
-            command=lambda _v: self._apply_no_external_audio_guard(refresh=True),
-        )
-        self.master_menu.pack(side="left")
-
-        ctk.CTkLabel(
-            c1_opts,
-            text="FPS Timeline:",
-            font=ctk.CTkFont(family="Segoe UI", size=12),
-            text_color=THEME["text_sub"],
-        ).pack(side="left", padx=(16, 8))
-
-        ctk.CTkOptionMenu(
-            c1_opts,
-            variable=self.fps_choice,
-            values=["Auto"] + list(FPS_PRESETS.keys()),
-            width=92,
-            height=30,
-            corner_radius=8,
-            fg_color=THEME["bg_row"],
-            button_color="#2b354a",
-            button_hover_color="#37435e",
-        ).pack(side="left")
-
-        card2 = ctk.CTkFrame(
-            row1,
-            fg_color=THEME["bg_card"],
-            border_width=1,
-            border_color=THEME["border"],
-            corner_radius=14,
-        )
-        card2.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
-
-        ctk.CTkLabel(
-            card2,
-            text="2. PHẦN MỀM DỰNG ĐÍCH & CHẾ ĐỘ XỬ LÝ",
-            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
-            text_color=THEME["text_main"],
-            anchor="w",
-        ).pack(fill="x", padx=14, pady=(10, 6))
-
-        self.nle_seg_btn = ctk.CTkSegmentedButton(
-            card2,
-            values=list(NLE_SEGMENT_MAP.keys()),
-            variable=self.nle_seg_var,
-            height=32,
-            corner_radius=8,
-            selected_color=THEME["accent_blue"],
-            selected_hover_color=THEME["accent_blue_hover"],
-            unselected_color=THEME["bg_card_inner"],
-            unselected_hover_color=THEME["bg_row"],
-            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
-        )
-        self.nle_seg_btn.pack(fill="x", padx=14, pady=(0, 8))
-
-        c2_grid = ctk.CTkFrame(card2, fg_color="transparent")
-        c2_grid.pack(fill="x", padx=14, pady=(0, 10))
-        c2_grid.grid_columnconfigure(1, weight=1)
-
-        ctk.CTkLabel(
-            c2_grid, text="Bù Clock Drift:", font=ctk.CTkFont(family="Segoe UI", size=11),
-            text_color=THEME["text_sub"]
-        ).grid(row=0, column=0, sticky="w", pady=3)
-
-        drift_sub = ctk.CTkFrame(c2_grid, fg_color="transparent")
-        drift_sub.grid(row=0, column=1, sticky="ew", padx=(8, 0), pady=3)
-
-        ctk.CTkOptionMenu(
-            drift_sub,
-            variable=self.drift_mode_label,
-            values=list(DRIFT_MODES.keys()),
-            height=27,
-            corner_radius=7,
-            fg_color=THEME["bg_row"],
-            button_color="#2b354a",
-            font=ctk.CTkFont(family="Segoe UI", size=11),
-        ).pack(side="left", fill="x", expand=True)
-
-        ctk.CTkLabel(
-            drift_sub, text="Từ:", font=ctk.CTkFont(family="Segoe UI", size=11),
-            text_color=THEME["text_sub"]
-        ).pack(side="left", padx=(8, 4))
-
-        ctk.CTkOptionMenu(
-            drift_sub,
-            variable=self.min_drift_minutes,
-            values=["3", "5", "10", "15"],
-            width=62,
-            height=27,
-            corner_radius=7,
-            fg_color=THEME["bg_row"],
-            button_color="#2b354a",
-            font=ctk.CTkFont(family="Segoe UI", size=11),
-        ).pack(side="left")
-
-        ctk.CTkLabel(
-            c2_grid, text="Tiếng nháp:", font=ctk.CTkFont(family="Segoe UI", size=11),
-            text_color=THEME["text_sub"]
-        ).grid(row=1, column=0, sticky="w", pady=3)
-
-        scratch_sub = ctk.CTkFrame(c2_grid, fg_color="transparent")
-        scratch_sub.grid(row=1, column=1, sticky="ew", padx=(8, 0), pady=3)
-
-        ctk.CTkOptionMenu(
-            scratch_sub,
-            variable=self.scratch_mode_label,
-            values=list(SCRATCH_MUTE_MODES.keys()),
-            height=27,
-            corner_radius=7,
-            fg_color=THEME["bg_row"],
-            button_color="#2b354a",
-            font=ctk.CTkFont(family="Segoe UI", size=11),
-            command=lambda _v: self.refresh_device_cards_and_preview(),
-        ).pack(side="left", fill="x", expand=True)
-
-        self.lbl_z_val = ctk.CTkLabel(
-            scratch_sub,
-            text=f"Z: {self.z_thresh.get():.1f}",
-            width=46,
-            font=ctk.CTkFont(family="Consolas", size=11, weight="bold"),
-            text_color=THEME["accent_cyan"],
-        )
-        self.lbl_z_val.pack(side="right")
-
-        z_slider = ctk.CTkSlider(
-            scratch_sub,
-            from_=5.0,
-            to=14.0,
-            number_of_steps=18,
-            width=76,
-            button_color=THEME["accent_cyan"],
-            progress_color=THEME["accent_blue"],
-            command=self._on_z_change,
-        )
-        z_slider.set(self.z_thresh.get())
-        z_slider.pack(side="right", padx=(8, 4))
-
-        # === ROW 2: CARD 3 (THẺ THIẾT BỊ) & CARD 4 (KPI + NÚT SYNC) ===
-        row2 = ctk.CTkFrame(self, fg_color="transparent")
-        row2.grid(row=2, column=0, sticky="nsew", padx=16, pady=4)
-        row2.grid_columnconfigure(0, weight=13)
-        row2.grid_columnconfigure(1, weight=7)
-        row2.grid_rowconfigure(0, weight=1)
-
-        card3 = ctk.CTkFrame(
-            row2,
-            fg_color=THEME["bg_card"],
-            border_width=1,
-            border_color=THEME["border"],
-            corner_radius=14,
-        )
-        card3.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
-
-        c3_hdr = ctk.CTkFrame(card3, fg_color="transparent")
-        c3_hdr.pack(fill="x", padx=14, pady=(10, 4))
-        ctk.CTkLabel(
-            c3_hdr,
-            text="3. PHÂN TẦNG THIẾT BỊ & TRẠNG THÁI TRACK",
-            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
-            text_color=THEME["text_main"],
-        ).pack(side="left")
-
-        ctk.CTkLabel(
-            c3_hdr,
-            text="Bấm trực tiếp lên nhãn để đổi Vai trò hoặc Bật/Mute tiếng",
-            font=ctk.CTkFont(family="Segoe UI", size=11),
-            text_color=THEME["text_muted"],
-        ).pack(side="right")
-
-        self.device_scroll = ctk.CTkScrollableFrame(
-            card3,
-            fg_color=THEME["bg_card_inner"],
-            corner_radius=10,
-            height=155,
-        )
-        self.device_scroll.pack(fill="both", expand=True, padx=14, pady=(2, 12))
-        self._render_empty_device_placeholder()
-
-        card4 = ctk.CTkFrame(
-            row2,
-            fg_color=THEME["bg_card"],
-            border_width=1,
-            border_color=THEME["border"],
-            corner_radius=14,
-        )
-        card4.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
-
-        ctk.CTkLabel(
-            card4,
-            text="TỔNG QUAN ĐỒNG BỘ",
-            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
-            text_color=THEME["text_main"],
-            anchor="w",
-        ).pack(fill="x", padx=14, pady=(10, 6))
-
-        kpi_grid = ctk.CTkFrame(card4, fg_color="transparent")
-        kpi_grid.pack(fill="x", padx=14)
-        kpi_grid.grid_columnconfigure((0, 1), weight=1)
-
-        self.kpi_synced = self._create_kpi_tile(kpi_grid, 0, 0, "CLIP KHỚP CHUẨN", "— / —", THEME["accent_emerald"])
-        self.kpi_drift = self._create_kpi_tile(kpi_grid, 0, 1, "BÙ CLOCK DRIFT", "0 clip", THEME["accent_cyan"])
-        self.kpi_unsynced = self._create_kpi_tile(kpi_grid, 1, 0, "B-ROLL CUỐI", "0 clip", THEME["accent_pink"])
-        self.kpi_tracks = self._create_kpi_tile(kpi_grid, 1, 1, "SỐ TRACK XUẤT", "0V • 0A", THEME["accent_amber"])
-
-        prog_box = ctk.CTkFrame(card4, fg_color="transparent")
-        prog_box.pack(fill="x", side="bottom", padx=14, pady=(6, 12))
-
-        self.btn_run = ctk.CTkButton(
-            prog_box,
-            text="⚡ BẮT ĐẦU SYNC & XUẤT TIMELINE XML",
-            height=42,
-            corner_radius=10,
-            fg_color=THEME["accent_blue"],
-            hover_color=THEME["accent_blue_hover"],
-            font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
-            command=self.start_sync,
-        )
-        self.btn_run.pack(fill="x", side="bottom")
-
-        self.progress_bar = ctk.CTkProgressBar(
-            prog_box,
-            height=8,
-            corner_radius=4,
-            fg_color="#1e293b",
-            progress_color=THEME["accent_cyan"],
-        )
-        self.progress_bar.set(0.0)
-        self.progress_bar.pack(fill="x", side="bottom", pady=(4, 8))
-
-        self.lbl_status = ctk.CTkLabel(
-            prog_box,
-            text="Sẵn sàng — Hãy chọn hoặc kéo thả thư mục dự án",
-            font=ctk.CTkFont(family="Segoe UI", size=11),
-            text_color=THEME["text_sub"],
-            anchor="w",
-        )
-        self.lbl_status.pack(fill="x", side="bottom")
-
-        # === ROW 3: STUDIO MINI-TIMELINE ===
-        self.mini_timeline = StudioMiniTimeline(self)
-        self.mini_timeline.grid(row=3, column=0, sticky="nsew", padx=16, pady=(4, 12))
-
-    def _create_kpi_tile(self, parent, r: int, c: int, title: str, init_val: str, val_color: str):
-        tile = ctk.CTkFrame(parent, fg_color=THEME["bg_card_inner"], corner_radius=10)
-        padx = (0, 4) if c == 0 else (4, 0)
-        tile.grid(row=r, column=c, sticky="ew", padx=padx, pady=3)
-
-        ctk.CTkLabel(
-            tile, text=title,
-            font=ctk.CTkFont(family="Segoe UI", size=9, weight="bold"),
-            text_color=THEME["text_muted"],
-            anchor="w",
-        ).pack(fill="x", padx=10, pady=(6, 0))
-
-        val_lbl = ctk.CTkLabel(
-            tile, text=init_val,
-            font=ctk.CTkFont(family="Segoe UI", size=15, weight="bold"),
-            text_color=val_color,
-            anchor="w",
-        )
-        val_lbl.pack(fill="x", padx=10, pady=(0, 6))
-        return val_lbl
-
-    def _render_empty_device_placeholder(self):
-        for w in self.device_scroll.winfo_children():
-            w.destroy()
-        ctk.CTkLabel(
-            self.device_scroll,
-            text="Chưa có thiết bị nào được nạp.\nHãy chọn thư mục gốc chứa các thư mục con như Mixer, Mic_Cai_Ao, Cam_A, Cam_B...",
-            font=ctk.CTkFont(family="Segoe UI", size=12),
-            text_color=THEME["text_muted"],
-            justify="center",
-        ).pack(expand=True, pady=36)
-
-    def _on_z_change(self, val):
-        v = round(float(val), 1)
-        self.z_thresh.set(v)
-        self.lbl_z_val.configure(text=f"Z: {v:.1f}")
-
-    def _setup_drag_and_drop(self):
-        if not HAS_TKDND or not self.TkdndVersion:
-            return
-        try:
-            self.drop_target_register(DND_FILES)
-            self.dnd_bind("<<Drop>>", self._on_drop_files)
-        except Exception:
-            pass
-
-    def _on_drop_files(self, event):
-        if self.is_running or not event.data:
-            return
-        try:
-            items = self.tk.splitlist(event.data)
-        except Exception:
-            items = [event.data.strip("{}")]
-        if not items:
-            return
-
-        dropped = Path(items[0])
-        if dropped.is_file():
-            dropped = dropped.parent
-
-        if dropped.is_dir():
-            subdirs = [d for d in dropped.iterdir() if d.is_dir() and d.name != DRIFT_CACHE_FOLDER]
-            has_media_in_subdirs = any(
-                any(f.is_file() and f.suffix.lower() in MEDIA_EXTS for f in sd.rglob("*"))
-                for sd in subdirs
-            )
-            if not has_media_in_subdirs and dropped.parent.is_dir():
-                direct_media = any(f.is_file() and f.suffix.lower() in MEDIA_EXTS for f in dropped.iterdir())
-                if direct_media:
-                    ans = messagebox.askyesno(
-                        "Phát hiện thư mục con",
-                        f"Bạn vừa thả thư mục thiết bị lẻ '{dropped.name}'.\n\n"
-                        f"Bạn có muốn nạp thư mục dự án cha '{dropped.parent.name}' chứa toàn bộ các máy không?"
-                    )
-                    if ans:
-                        dropped = dropped.parent
-
-            self._load_project_folder(dropped)
-
-    def log(self, msg: str):
-        def _append():
-            self.log_lines.append(msg)
-            if self.log_win is not None and self.log_win.winfo_exists() and self.log_textbox is not None:
-                self.log_textbox.configure(state="normal")
-                self.log_textbox.insert("end", msg + "\n")
-                self.log_textbox.see("end")
-                self.log_textbox.configure(state="disabled")
-        self.after(0, _append)
-
-    def set_status(self, text: str, progress: float = None):
-        def _upd():
-            if not self.winfo_exists():
-                return
-            self.lbl_status.configure(text=text)
-            if progress is not None:
-                self.progress_bar.set(max(0.0, min(1.0, float(progress))))
-        self.after(0, _upd)
-
-    def toggle_log_window(self):
-        if self.log_win is not None and self.log_win.winfo_exists():
-            self.log_win.lift()
-            self.log_win.focus()
-            return
-
-        win = ctk.CTkToplevel(self)
-        win.title("Nhật ký kỹ thuật DSP & Clock Drift — AudioSync Pro")
-        win.geometry("760x460")
-        win.configure(fg_color=THEME["bg_root"])
-        self.log_win = win
-
-        hdr = ctk.CTkFrame(win, fg_color="transparent")
-        hdr.pack(fill="x", padx=14, pady=(10, 6))
-        ctk.CTkLabel(
-            hdr,
-            text="CHI TIẾT PHÂN TÍCH PHỔ ÂM THANH, Z-SCORE & CLOCK DRIFT (PPM)",
-            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
-            text_color=THEME["text_main"],
-        ).pack(side="left")
-
-        def _copy_all():
-            win.clipboard_clear()
-            win.clipboard_append("\n".join(self.log_lines))
-
-        ctk.CTkButton(
-            hdr, text="Sao chép toàn bộ Log", width=150, height=28,
-            corner_radius=7, fg_color=THEME["bg_card"], hover_color=THEME["bg_row_hover"],
-            command=_copy_all
-        ).pack(side="right")
-
-        tb = ctk.CTkTextbox(
-            win,
-            fg_color="#090c12",
-            text_color="#cbd5e1",
-            font=ctk.CTkFont(family="Consolas", size=12),
-            corner_radius=10,
-            border_width=1,
-            border_color=THEME["border"],
-        )
-        tb.pack(fill="both", expand=True, padx=14, pady=(0, 14))
-        if self.log_lines:
-            tb.insert("end", "\n".join(self.log_lines) + "\n")
-            tb.see("end")
-        tb.configure(state="disabled")
-        self.log_textbox = tb
-
-    def _open_exported_folder(self):
-        if not self.last_export_dir or not Path(self.last_export_dir).is_dir():
-            return
-        target = str(Path(self.last_export_dir).resolve())
-        if sys.platform == "win32":
-            os.startfile(target)
-        elif sys.platform == "darwin":
-            subprocess.Popen(["open", target])
-        else:
-            subprocess.Popen(["xdg-open", target])
-
-    def browse_project(self):
-        if self.is_running:
-            return
-        folder = filedialog.askdirectory(title="Chọn thư mục gốc chứa các folder Mixer, Mic cài áo, Cam_A, Cam_B...")
-        if folder:
-            self._load_project_folder(Path(folder))
-
-    def _load_project_folder(self, p: Path):
-        self.project_dir.set(str(p))
-        disp_path = str(p)
-        if len(disp_path) > 58:
-            disp_path = "..." + disp_path[-55:]
-        self.lbl_proj_path.configure(text=f"📁 {disp_path}", text_color=THEME["text_main"])
-
-        subdirs = sorted([d for d in p.iterdir() if d.is_dir() and d.name != DRIFT_CACHE_FOLDER])
-        self.folder_configs.clear()
-        valid_subs = []
-        total_media = 0
-
-        for d in subdirs:
-            files = [f for f in d.rglob("*") if f.is_file() and f.suffix.lower() in MEDIA_EXTS]
-            if not files:
-                continue
-            valid_subs.append(d.name)
-            total_media += len(files)
-            has_vid = any(f.suffix.lower() in VIDEO_EXTS for f in files)
-            role, a_state = classify_device_folder(d.name, has_vid)
-            self.folder_configs[d.name] = {
-                "role": role,
-                "audio_state": a_state,
-                "has_video": has_vid,
-                "count": len(files),
-            }
-
-        if not valid_subs:
-            self.master_menu.configure(values=["Không tìm thấy thiết bị"])
-            self.master_folder.set("Không tìm thấy thiết bị")
-            self.lbl_folder_summary.configure(text="0 thư mục hợp lệ")
-            self._render_empty_device_placeholder()
-            messagebox.showwarning(
-                "Chưa chia thư mục thiết bị",
-                "Không tìm thấy thư mục con chứa video/âm thanh trong thư mục này.\n\n"
-                "Hãy tạo các thư mục con theo từng thiết bị (ví dụ: Mixer, Mic_DJI, Cam_A, Cam_B) rồi chép file quay vào."
-            )
-            return
-
-        self.master_menu.configure(values=valid_subs)
-        master_prio = {"MIXER": 1, "AMBIENT_REC": 2, "LAV": 3, "CAM_MAIN": 4, "CAM_SUB": 5, "DRONE": 9}
-        best_master = min(valid_subs, key=lambda n: (master_prio.get(self.folder_configs[n]["role"], 8), n.lower()))
-        self.master_folder.set(best_master)
-
-        self.lbl_folder_summary.configure(text=f"{len(valid_subs)} thiết bị • {total_media} clip")
-        self.kpi_synced.configure(text=f"— / {total_media}")
-        self.kpi_drift.configure(text="0 clip")
-        self.kpi_unsynced.configure(text="0 clip")
-
-        self._apply_no_external_audio_guard(refresh=False)
-        self.refresh_device_cards_and_preview()
-        self.set_status(f"Đã nạp '{p.name}' ({len(valid_subs)} thiết bị, {total_media} file) — Bấm BẮT ĐẦU SYNC để chạy", 0.0)
-        self.log(f"Đã nạp dự án: {p} | {len(valid_subs)} thiết bị ({total_media} file).")
-
-    def _compute_sorted_orders(self):
-        scratch_mode = SCRATCH_MUTE_MODES.get(self.scratch_mode_label.get(), "mute_and_disable")
-        master_name = self.master_folder.get().strip()
-
-        vid_candidates = []
-        for fname, cfg in self.folder_configs.items():
-            if cfg["has_video"]:
-                r_def = ROLE_DEFS[cfg["role"]]
-                v_prio = r_def["v_prio"] if r_def["v_prio"] is not None else 25
-                is_not_master = 0 if fname == master_name else 1
-                vid_candidates.append((v_prio, is_not_master, fname.lower(), fname))
-        vid_candidates.sort()
-        ordered_video_folders = [x[3] for x in vid_candidates]
-
-        aud_candidates = []
-        for fname, cfg in self.folder_configs.items():
-            a_state = cfg["audio_state"]
-            if a_state == "strip":
-                continue
-            if a_state == "mute" and scratch_mode == "strip_scratch":
-                continue
-
-            r_def = ROLE_DEFS[cfg["role"]]
-            if cfg["has_video"] and a_state == "clean":
-                eff_a_prio = 40
-            elif not cfg["has_video"] and a_state == "mute":
-                eff_a_prio = 75
-            else:
-                eff_a_prio = r_def["a_prio"]
-
-            is_not_master = 0 if fname == master_name else 1
-            aud_candidates.append((eff_a_prio, is_not_master, fname.lower(), fname))
-        aud_candidates.sort()
-        ordered_audio_folders = [x[3] for x in aud_candidates]
-
-        return ordered_video_folders, ordered_audio_folders
-
-    def _apply_no_external_audio_guard(self, refresh: bool = False):
-        if not self.folder_configs:
-            return
-        has_any_audio_only = any(not cfg["has_video"] for cfg in self.folder_configs.values())
-        if not has_any_audio_only:
-            master_name = self.master_folder.get().strip()
-            for fname, cfg in self.folder_configs.items():
-                if cfg["role"] != "DRONE":
-                    cfg["audio_state"] = "clean" if fname == master_name else "mute"
-        if refresh:
-            self.refresh_device_cards_and_preview()
-
-    def _cycle_folder_role(self, fname: str):
-        if self.is_running or fname not in self.folder_configs:
-            return
-        cfg = self.folder_configs[fname]
-        cycle = ["CAM_MAIN", "CAM_SUB", "DRONE"] if cfg["has_video"] else ["MIXER", "LAV", "AMBIENT_REC"]
-        idx = cycle.index(cfg["role"]) if cfg["role"] in cycle else 0
-        new_role = cycle[(idx + 1) % len(cycle)]
-        cfg["role"] = new_role
-        cfg["audio_state"] = ROLE_DEFS[new_role]["default_audio"]
-        self.refresh_device_cards_and_preview()
-
-    def _set_folder_audio_state(self, fname: str, seg_label: str):
-        if self.is_running or fname not in self.folder_configs:
-            return
-        new_state = AUDIO_SEG_TO_KEY.get(seg_label, "clean")
-        self.folder_configs[fname]["audio_state"] = new_state
-        self.refresh_device_cards_and_preview()
-
-    def refresh_device_cards_and_preview(self):
-        for w in self.device_scroll.winfo_children():
-            w.destroy()
-        if not self.folder_configs:
-            self._render_empty_device_placeholder()
-            return
-
-        v_order, a_order = self._compute_sorted_orders()
-        v_idx_map = {name: idx + 1 for idx, name in enumerate(v_order)}
-        a_idx_map = {name: idx + 1 for idx, name in enumerate(a_order)}
-        scratch_mode = SCRATCH_MUTE_MODES.get(self.scratch_mode_label.get(), "mute_and_disable")
-        master_name = self.master_folder.get().strip()
-
-        self.kpi_tracks.configure(text=f"{len(v_order)}V • {len(a_order)}A")
-
-        display_names = sorted(
-            self.folder_configs.keys(),
-            key=lambda n: (
-                0 if not self.folder_configs[n]["has_video"] else 1,
-                v_idx_map.get(n, 99),
-                a_idx_map.get(n, 99),
-                n.lower(),
-            ),
-        )
-
-        for fname in display_names:
-            cfg = self.folder_configs[fname]
-            r_def = ROLE_DEFS[cfg["role"]]
-            accent = r_def["ui_hex"]
-
-            row_card = ctk.CTkFrame(
-                self.device_scroll,
-                fg_color=THEME["bg_row"],
-                corner_radius=9,
-                height=42,
-            )
-            row_card.pack(fill="x", pady=3, padx=2)
-
-            bar = ctk.CTkFrame(row_card, fg_color=accent, width=5, height=28, corner_radius=3)
-            bar.pack(side="left", padx=(8, 10), pady=6)
-
-            info_box = ctk.CTkFrame(row_card, fg_color="transparent")
-            info_box.pack(side="left", fill="x", expand=True)
-
-            star = "★ " if fname == master_name else ""
-            disp_f = fname if len(fname) <= 22 else (fname[:20] + "..")
-            ctk.CTkLabel(
-                info_box,
-                text=f"{star}{disp_f}",
-                font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
-                text_color="#38bdf8" if fname == master_name else THEME["text_main"],
-                anchor="w",
-            ).pack(side="left")
-
-            ctk.CTkLabel(
-                info_box,
-                text=f"{cfg['count']} clip",
-                font=ctk.CTkFont(family="Segoe UI", size=10),
-                text_color=THEME["text_muted"],
-            ).pack(side="left", padx=(8, 0))
-
-            seg_opts = ["Giữ tiếng", "Mute nháp", "Bỏ tiếng"] if cfg["has_video"] else ["Giữ tiếng", "Mute nháp"]
-            cur_seg = AUDIO_KEY_TO_SEG.get(cfg["audio_state"], "Giữ tiếng")
-            if cur_seg not in seg_opts:
-                cur_seg = seg_opts[0]
-
-            seg_audio = ctk.CTkSegmentedButton(
-                row_card,
-                values=seg_opts,
-                height=26,
-                corner_radius=6,
-                font=ctk.CTkFont(family="Segoe UI", size=10, weight="bold"),
-                selected_color="#059669" if cfg["audio_state"] == "clean" else ("#b45309" if cfg["audio_state"] == "mute" else "#475569"),
-                selected_hover_color="#047857" if cfg["audio_state"] == "clean" else "#92400e",
-                unselected_color="#131824",
-                command=lambda val, fn=fname: self._set_folder_audio_state(fn, val),
-            )
-            seg_audio.set(cur_seg)
-            seg_audio.pack(side="right", padx=(6, 10), pady=6)
-
-            tracks_badge_parts = []
-            if fname in v_idx_map:
-                tracks_badge_parts.append(f"V{v_idx_map[fname]}")
-            if fname in a_idx_map:
-                a_tag = f"A{a_idx_map[fname]}"
-                if cfg["audio_state"] == "mute" and scratch_mode != "strip_scratch":
-                    a_tag += "•M"
-                tracks_badge_parts.append(a_tag)
-            track_badge_txt = " + ".join(tracks_badge_parts) if tracks_badge_parts else "Ẩn"
-
-            ctk.CTkLabel(
-                row_card,
-                text=track_badge_txt,
-                width=66,
-                font=ctk.CTkFont(family="Consolas", size=11, weight="bold"),
-                fg_color="#111622",
-                text_color=accent,
-                corner_radius=6,
-                pady=3,
-            ).pack(side="right", padx=4)
-
-            ctk.CTkButton(
-                row_card,
-                text=r_def["label"],
-                width=142,
-                height=26,
-                corner_radius=6,
-                fg_color="#252d40",
-                hover_color="#323d57",
-                text_color=THEME["text_main"],
-                font=ctk.CTkFont(family="Segoe UI", size=11),
-                command=lambda fn=fname: self._cycle_folder_role(fn),
-            ).pack(side="right", padx=4)
-
-        self._push_preview_to_mini_timeline(v_order, a_order)
-
-    def _push_preview_to_mini_timeline(self, v_order: list, a_order: list):
-        v_rows = []
-        for idx, fname in enumerate(v_order, start=1):
-            cfg = self.folder_configs[fname]
-            r_def = ROLE_DEFS[cfg["role"]]
-            n_blocks = min(6, max(1, cfg["count"]))
-            span = 88.0 / n_blocks
-            clips = []
-            for b in range(n_blocks):
-                s = 4.0 + b * span
-                e = s + span * 0.84
-                clips.append({
-                    "name": f"{fname} ({cfg['count']} clip)",
-                    "folder": fname,
-                    "track_code": f"V{idx}",
-                    "start_sec": s,
-                    "end_sec": e,
-                    "wf_thumb": [],
-                })
-            v_rows.append({
-                "code": f"V{idx}",
-                "folder": fname,
-                "role_short": r_def["short"],
-                "ui_hex": r_def["ui_hex"],
-                "ui_fill": r_def["ui_fill"],
-                "is_muted": False,
-                "clips": clips,
-            })
-
-        a_rows = []
-        for idx, fname in enumerate(a_order, start=1):
-            cfg = self.folder_configs[fname]
-            r_def = ROLE_DEFS[cfg["role"]]
-            is_muted = (cfg["audio_state"] == "mute")
-            n_blocks = 1 if cfg["role"] == "MIXER" else min(6, max(1, cfg["count"]))
-            span = 90.0 / n_blocks
-            fake_wf = [0.35, 0.72, 0.55, 0.92, 0.48, 0.80, 0.62, 0.38] * 4
-            clips = []
-            for b in range(n_blocks):
-                s = 3.0 + b * span
-                e = s + span * (0.96 if n_blocks == 1 else 0.84)
-                clips.append({
-                    "name": f"{fname} ({cfg['count']} file)",
-                    "folder": fname,
-                    "track_code": f"A{idx}",
-                    "start_sec": s,
-                    "end_sec": e,
-                    "wf_thumb": fake_wf,
-                })
-            ui_hex = "#84cc16" if (cfg["has_video"] and cfg["audio_state"] == "clean") else r_def["ui_hex"]
-            a_rows.append({
-                "code": f"A{idx}",
-                "folder": fname,
-                "role_short": r_def["short"],
-                "ui_hex": ui_hex,
-                "ui_fill": r_def["ui_fill"],
-                "is_muted": is_muted,
-                "clips": clips,
-            })
-
-        self.mini_timeline.set_preview_layout(v_rows, a_rows)
-
-    def start_sync(self):
-        if self.is_running:
-            return
-        proj_str = self.project_dir.get().strip()
-        master_name = self.master_folder.get().strip()
-        if not proj_str or not Path(proj_str).is_dir() or master_name not in self.folder_configs:
-            messagebox.showwarning(
-                "Chưa chọn dự án",
-                "Vui lòng kéo thả hoặc chọn thư mục gốc buổi quay trước khi bấm BẮT ĐẦU SYNC."
-            )
-            return
-
-        self._save_prefs()
-        self.is_running = True
-        self.btn_run.configure(state="disabled", text="⏳ ĐANG PHÂN TÍCH SÓNG ÂM & ĐỒNG BỘ...")
-        self.log_lines.clear()
-        if self.log_win is not None and self.log_win.winfo_exists() and self.log_textbox is not None:
-            self.log_textbox.configure(state="normal")
-            self.log_textbox.delete("1.0", "end")
-            self.log_textbox.configure(state="disabled")
-
-        proj = Path(proj_str)
-        threading.Thread(target=self._run_worker, args=(proj, master_name), daemon=True).start()
-
-    def _run_worker(self, proj: Path, master_name: str):
-        try:
-            nle_mode = NLE_SEGMENT_MAP.get(self.nle_seg_var.get(), "both")
-            drift_mode = DRIFT_MODES.get(self.drift_mode_label.get(), "microcut")
-            scratch_mode = SCRATCH_MUTE_MODES.get(self.scratch_mode_label.get(), "mute_and_disable")
-            min_drift_dur_sec = float(self.min_drift_minutes.get()) * 60.0
-
-            subdirs = sorted([d for d in proj.iterdir() if d.is_dir() and d.name != DRIFT_CACHE_FOLDER])
-            tracks_files = {}
-            all_files = []
-            for d in subdirs:
-                if d.name not in self.folder_configs:
-                    continue
-                files = sorted(
-                    [f for f in d.rglob("*") if f.is_file() and f.suffix.lower() in MEDIA_EXTS],
-                    key=lambda x: x.stat().st_mtime
-                )
-                if files:
-                    tracks_files[d.name] = files
-                    all_files.extend(files)
-
-            if master_name not in tracks_files:
-                self.log("Lỗi: Thư mục Master không có file media hợp lệ.")
-                return
-
-            total = len(all_files)
-            self.set_status(f"Đang giải mã & tách phổ âm thanh {total} file bằng đa luồng CPU...", 0.04)
-            self.log(f"=== BẮT ĐẦU ĐỒNG BỘ DỰ ÁN: {proj.name} ({total} file) ===")
-
-            meta_map = {}
-            env_map = {}
-            rms_map = {}
-            done = 0
-
-            def process_one(fp: Path):
-                m = probe_media(fp)
-                onset_e, rms_e = extract_envelopes(fp, m["has_audio"])
-                return fp, m, onset_e, rms_e
-
-            workers = min(8, os.cpu_count() or 4)
-            with ThreadPoolExecutor(max_workers=workers) as ex:
-                futures = [ex.submit(process_one, f) for f in all_files]
-                for fut in as_completed(futures):
-                    fp, m, onset_e, rms_e = fut.result()
-                    meta_map[fp] = m
-                    env_map[fp] = onset_e
-                    rms_map[fp] = rms_e
-                    done += 1
-                    self.set_status(
-                        f"Đang tách phổ âm thanh đa luồng ({done}/{total}): {fp.name}",
-                        (done / total) * 0.50,
-                    )
-
-            first_vid = next((m for m in meta_map.values() if m["has_video"]), None)
-            fps_key = self.fps_choice.get()
-            if fps_key == "Auto":
-                fps_key = detect_best_fps_preset(first_vid["fps"] if first_vid else 59.94)
-            _, _, exact_fps = FPS_PRESETS[fps_key]
-            seq_w = first_vid["width"] if first_vid else 3840
-            seq_h = first_vid["height"] if first_vid else 2160
-            self.log(f"Chuẩn Timeline đích: {seq_w}x{seq_h} @ {fps_key} fps")
-
-            master_files = tracks_files[master_name]
-            master_segments = []
-            master_pieces = []
-            cursor_samples = 0
-            gap_samples = int(2.0 * ENV_SR)
-
-            for mf in master_files:
-                m_env = env_map[mf]
-                m_dur = meta_map[mf]["duration"]
-                seg_samples = len(m_env) if m_env is not None else int(m_dur * ENV_SR)
-                start_sec = cursor_samples / ENV_SR
-                master_segments.append({
-                    "path": mf,
-                    "orig_path": mf,
-                    "meta": meta_map[mf],
-                    "offset_sec": start_sec,
-                    "drift_slope": 0.0,
-                    "raw_ppm": 0.0,
-                    "drift_note": "",
-                    "z_score": 99.9,
-                    "is_master": True,
-                })
-                if m_env is not None:
-                    master_pieces.append(m_env)
-                else:
-                    master_pieces.append(np.zeros(max(1, seg_samples), dtype=np.float32))
-                master_pieces.append(np.zeros(gap_samples, dtype=np.float32))
-                cursor_samples += seg_samples + gap_samples
-
-            full_master_env = np.concatenate(master_pieces)
-            master_csum = np.concatenate(([0.0], np.cumsum(full_master_env.astype(np.float64) ** 2)))
-
-            z_th = float(self.z_thresh.get())
-            synced_by_track = {master_name: master_segments}
-            unsynced_by_track = {master_name: []}
-
-            other_tracks = [k for k in tracks_files.keys() if k != master_name]
-            total_other = sum(len(tracks_files[k]) for k in other_tracks) or 1
-            matched_idx = 0
-            cache_dir = proj / DRIFT_CACHE_FOLDER
-
-            synced_clip_count = len(master_segments)
-            unsynced_clip_count = 0
-            drift_fixed_count = 0
-
-            for t_name in other_tracks:
-                synced_by_track[t_name] = []
-                unsynced_by_track[t_name] = []
-                for cf in tracks_files[t_name]:
-                    c_env = env_map[cf]
-                    c_rms = rms_map[cf]
-                    c_meta = meta_map[cf]
-                    self.set_status(
-                        f"Đang đối chiếu FFT & Clock Drift ({matched_idx + 1}/{total_other}): {t_name}/{cf.name}",
-                        0.50 + (matched_idx / total_other) * 0.42,
-                    )
-
-                    if c_env is None:
-                        unsynced_clip_count += 1
-                        self.log(f"  [B-Roll Không tiếng] {t_name}/{cf.name} -> Cuối timeline")
-                        unsynced_by_track[t_name].append({"path": cf, "orig_path": cf, "meta": c_meta, "folder": t_name})
-                    else:
-                        res = analyze_clip_sync_and_drift(
-                            full_master_env, master_csum, c_env, c_rms, z_th, min_drift_dur_sec
-                        )
-                        if res["synced"]:
-                            synced_clip_count += 1
-                            slope = res["drift_slope"]
-                            ppm = slope * 1e6
-                            drift_frames = slope * c_meta["duration"] * exact_fps
-                            need_comp = (abs(drift_frames) >= 1.0) and (drift_mode != "report_only")
-
-                            active_meta = c_meta
-                            applied_slope = 0.0
-                            drift_note = ""
-
-                            if abs(slope) > 0.0 and res["total_windows"] > 1:
-                                dur_min = c_meta["duration"] / 60.0
-                                if need_comp and not c_meta["has_video"]:
-                                    out_wav = cache_dir / f"{cf.stem}_drift_{ppm:+.1f}ppm.wav"
-                                    self.set_status(f"Đang bù Clock Drift WAV 24-bit ({ppm:+.1f} ppm): {cf.name}")
-                                    self.log(f"  [DRIFT AUDIO] {t_name}/{cf.name} ({dur_min:.1f}p) | {ppm:+.1f} ppm ({drift_frames:+.1f}f) -> Xuất WAV 24-bit...")
-                                    if out_wav.is_file() or resample_audio_drift_wav(cf, out_wav, c_meta, slope):
-                                        active_meta = probe_media(out_wav)
-                                        applied_slope = 0.0
-                                        drift_fixed_count += 1
-                                        drift_note = "Đã bù WAV 24-bit"
-                                    else:
-                                        self.log(f"    [Cảnh báo] Giữ file gốc cho {cf.name}.")
-                                elif need_comp and c_meta["has_video"]:
-                                    applied_slope = slope
-                                    drift_fixed_count += 1
-                                    drift_note = "Smart Micro-Cut" if drift_mode == "microcut" else "XML Time Remap"
-                                    self.log(f"  [DRIFT VIDEO] {t_name}/{cf.name} ({dur_min:.1f}p) -> {res['offset_sec']:+.2f}s | {ppm:+.1f} ppm -> {drift_note}")
-                                else:
-                                    self.log(f"  [OK - Ổn định] {t_name}/{cf.name} ({dur_min:.1f}p) -> {res['offset_sec']:+.2f}s | Drift: {ppm:+.1f} ppm")
-                            else:
-                                self.log(f"  [OK] {t_name}/{cf.name} -> {res['offset_sec']:+.2f}s (Z={res['z_score']:.1f})")
-
-                            synced_by_track[t_name].append({
-                                "path": cf,
-                                "orig_path": cf,
-                                "meta": active_meta,
-                                "offset_sec": res["offset_sec"],
-                                "drift_slope": applied_slope,
-                                "raw_ppm": ppm,
-                                "drift_note": drift_note,
-                                "z_score": res["z_score"],
-                                "is_master": False,
-                            })
-                        else:
-                            unsynced_clip_count += 1
-                            self.log(f"  [Chưa khớp] {t_name}/{cf.name} (Z={res['z_score']:.1f}) -> Cuối timeline")
-                            unsynced_by_track[t_name].append({"path": cf, "orig_path": cf, "meta": c_meta, "folder": t_name})
-
-                    matched_idx += 1
-
-            all_offsets = [c["offset_sec"] for lst in synced_by_track.values() for c in lst]
-            min_offset = min(all_offsets) if all_offsets else 0.0
-            shift_sec = -min_offset if min_offset < 0 else 0.0
-
-            seg_uid_counter = 0
-
-            def next_seg_uid():
-                nonlocal seg_uid_counter
-                seg_uid_counter += 1
-                return seg_uid_counter
-
-            lanes_by_folder = {}
-            max_synced_frame = 0
-
-            for t_name in tracks_files.keys():
-                frame_clips = []
-                for c in synced_by_track.get(t_name, []):
-                    st_f = int(round((c["offset_sec"] + shift_sec) * exact_fps))
-                    seq_dur_f = max(1, int(round(c["meta"]["duration"] * exact_fps)))
-                    slope = c.get("drift_slope", 0.0)
-                    orig_p = c.get("orig_path", c["path"])
-                    c_rms = rms_map.get(orig_p)
-
-                    if abs(slope) > 0.0 and c["meta"]["has_video"]:
-                        if drift_mode == "microcut":
-                            segs = build_smart_microcut_segments(
-                                c["meta"], c_rms, st_f, seq_dur_f, slope, exact_fps,
-                                next_seg_uid, z_score=c.get("z_score", 0.0), drift_note=c.get("drift_note", "")
-                            )
-                            for sg in segs:
-                                max_synced_frame = max(max_synced_frame, sg["end_frame"])
-                                frame_clips.append(sg)
-                        elif drift_mode == "timeremap":
-                            scaled_dur_f = max(1, int(round(seq_dur_f * (1.0 + slope))))
-                            end_f = st_f + scaled_dur_f
-                            spd_pct = 100.0 / (1.0 + slope)
-                            max_synced_frame = max(max_synced_frame, end_f)
-                            frame_clips.append({
-                                "seg_uid": next_seg_uid(),
-                                "meta": c["meta"],
-                                "start_frame": st_f,
-                                "end_frame": end_f,
-                                "in_sec": 0.0,
-                                "out_sec": c["meta"]["duration"],
-                                "speed_pct": spd_pct,
-                                "z_score": c.get("z_score", 0.0),
-                                "drift_ppm": c.get("raw_ppm", 0.0),
-                                "drift_note": "XML Time Remap",
-                                "is_master": c.get("is_master", False),
-                                "wf_thumb": make_waveform_thumb(c_rms, 0.0, c["meta"]["duration"]),
-                            })
-                    else:
-                        end_f = st_f + seq_dur_f
-                        max_synced_frame = max(max_synced_frame, end_f)
-                        frame_clips.append({
-                            "seg_uid": next_seg_uid(),
-                            "meta": c["meta"],
-                            "start_frame": st_f,
-                            "end_frame": end_f,
-                            "in_sec": 0.0,
-                            "out_sec": c["meta"]["duration"],
-                            "speed_pct": None,
-                            "z_score": c.get("z_score", 0.0),
-                            "drift_ppm": c.get("raw_ppm", 0.0),
-                            "drift_note": c.get("drift_note", ""),
-                            "is_master": c.get("is_master", False),
-                            "wf_thumb": make_waveform_thumb(c_rms, 0.0, c["meta"]["duration"]),
-                        })
-                lanes_by_folder[t_name] = allocate_non_overlapping_lanes(frame_clips)
-
-            v_order, a_order = self._compute_sorted_orders()
-            video_tracks_xml = []
-            audio_tracks_xml = []
-
-            for fname in v_order:
-                cfg = self.folder_configs[fname]
-                r_def = ROLE_DEFS[cfg["role"]]
-                lanes = lanes_by_folder.get(fname, [])
-                for idx_l, lane in enumerate(lanes):
-                    v_lane = [x for x in lane if x["meta"]["has_video"]]
-                    if v_lane:
-                        suffix = f" ({idx_l + 1})" if len(lanes) > 1 else ""
-                        video_tracks_xml.append({
-                            "folder": fname,
-                            "role_short": r_def["short"],
-                            "ui_hex": r_def["ui_hex"],
-                            "ui_fill": r_def["ui_fill"],
-                            "track_name": f"[{cfg['role']}] {fname}{suffix}",
-                            "track_enabled": True,
-                            "clip_enabled": True,
-                            "is_muted": False,
-                            "color_res": r_def["v_color_res"] or "Blue",
-                            "color_ppro": r_def["v_color_ppro"] or "Cerulean",
-                            "clips": v_lane,
-                        })
-
-            for fname in a_order:
-                cfg = self.folder_configs[fname]
-                a_state = cfg["audio_state"]
-                if a_state == "strip":
-                    continue
-                if a_state == "mute" and scratch_mode == "strip_scratch":
-                    continue
-
-                is_muted = (a_state == "mute")
-                track_en = not is_muted
-                clip_en = not (is_muted and scratch_mode == "mute_and_disable")
-
-                r_def = ROLE_DEFS[cfg["role"]]
-                if cfg["has_video"] and a_state == "clean":
-                    a_col_res, a_col_ppro = "Lime", "Green"
-                    ui_hex = "#84cc16"
-                else:
-                    a_col_res = r_def["a_color_res"] or "Green"
-                    a_col_ppro = r_def["a_color_ppro"] or "Forest"
-                    ui_hex = r_def["ui_hex"]
-
-                prefix = "[SCRATCH - MUTED]" if is_muted else f"[{cfg['role']}]"
-                lanes = lanes_by_folder.get(fname, [])
-                for idx_l, lane in enumerate(lanes):
-                    a_lane = [x for x in lane if x["meta"]["has_audio"]]
-                    if a_lane:
-                        suffix = f" ({idx_l + 1})" if len(lanes) > 1 else ""
-                        audio_tracks_xml.append({
-                            "folder": fname,
-                            "role_short": r_def["short"],
-                            "ui_hex": ui_hex,
-                            "ui_fill": r_def["ui_fill"],
-                            "track_name": f"{prefix} {fname}{suffix}",
-                            "track_enabled": track_en,
-                            "clip_enabled": clip_en,
-                            "is_muted": is_muted,
-                            "color_res": a_col_res,
-                            "color_ppro": a_col_ppro,
-                            "clips": a_lane,
-                        })
-
-            unsynced_all = [u for fname in tracks_files.keys() for u in unsynced_by_track.get(fname, [])]
-            unsynced_zone_start_frame = None
-            tail_cursor = max_synced_frame + int(round(10.0 * exact_fps))
-
-            if unsynced_all:
-                unsynced_zone_start_frame = max_synced_frame + int(round(5.0 * exact_fps))
-                u_vid_lane = []
-                u_clean_aud_lane = []
-                u_scratch_aud_lane = []
-
-                for u in unsynced_all:
-                    f_cfg = self.folder_configs[u["folder"]]
-                    seq_dur_f = max(1, int(round(u["meta"]["duration"] * exact_fps)))
-                    u_rms = rms_map.get(u.get("orig_path", u["path"]))
-                    item = {
-                        "seg_uid": next_seg_uid(),
-                        "meta": u["meta"],
-                        "start_frame": tail_cursor,
-                        "end_frame": tail_cursor + seq_dur_f,
-                        "in_sec": 0.0,
-                        "out_sec": u["meta"]["duration"],
-                        "speed_pct": None,
-                        "is_unsynced": True,
-                        "wf_thumb": make_waveform_thumb(u_rms, 0.0, u["meta"]["duration"]),
-                    }
-                    if u["meta"]["has_video"]:
-                        u_vid_lane.append(item)
-
-                    if u["meta"]["has_audio"] and f_cfg["audio_state"] != "strip":
-                        if f_cfg["audio_state"] == "clean":
-                            u_clean_aud_lane.append(item)
-                        elif scratch_mode != "strip_scratch":
-                            u_scratch_aud_lane.append(item)
-
-                    tail_cursor += seq_dur_f + int(round(1.0 * exact_fps))
-
-                if u_vid_lane:
-                    video_tracks_xml.append({
-                        "folder": "Unsynced B-Roll",
-                        "role_short": "B-ROLL",
-                        "ui_hex": "#ec4899",
-                        "ui_fill": "#4a1533",
-                        "track_name": "[UNSYNCED B-ROLL]",
-                        "track_enabled": True,
-                        "clip_enabled": True,
-                        "is_muted": False,
-                        "color_res": "Pink",
-                        "color_ppro": "Rose",
-                        "clips": u_vid_lane,
-                    })
-                if u_clean_aud_lane:
-                    audio_tracks_xml.append({
-                        "folder": "Unsynced Audio",
-                        "role_short": "UNSYNCED",
-                        "ui_hex": "#ec4899",
-                        "ui_fill": "#4a1533",
-                        "track_name": "[UNSYNCED AUDIO]",
-                        "track_enabled": True,
-                        "clip_enabled": True,
-                        "is_muted": False,
-                        "color_res": "Pink",
-                        "color_ppro": "Rose",
-                        "clips": u_clean_aud_lane,
-                    })
-                if u_scratch_aud_lane:
-                    audio_tracks_xml.append({
-                        "folder": "Unsynced Scratch",
-                        "role_short": "SCRATCH",
-                        "ui_hex": "#78716c",
-                        "ui_fill": "#1c1917",
-                        "track_name": "[UNSYNCED SCRATCH - MUTED]",
-                        "track_enabled": False,
-                        "clip_enabled": (scratch_mode != "mute_and_disable"),
-                        "is_muted": True,
-                        "color_res": "Tan",
-                        "color_ppro": "Tan",
-                        "clips": u_scratch_aud_lane,
-                    })
-
-            total_frames = max(max_synced_frame, tail_cursor if unsynced_all else max_synced_frame)
-            self.set_status("Đang đóng gói cấu trúc Timeline XML...", 0.95)
-            exported_files = []
-
-            if nle_mode in ("both", "resolve"):
-                out_res = proj / f"Synced_{proj.name}_Resolve.xml"
-                build_fcp7_xml(
-                    out_res, f"Synced_{proj.name}", fps_key, seq_w, seq_h,
-                    video_tracks_xml, audio_tracks_xml, total_frames, target_nle="resolve"
-                )
-                exported_files.append(f"• DaVinci Resolve:  {out_res.name}")
-                self.log(f"[OK] Đã xuất XML DaVinci Resolve: {out_res}")
-
-            if nle_mode in ("both", "premiere"):
-                out_ppro = proj / f"Synced_{proj.name}_Premiere.xml"
-                build_fcp7_xml(
-                    out_ppro, f"Synced_{proj.name}", fps_key, seq_w, seq_h,
-                    video_tracks_xml, audio_tracks_xml, total_frames, target_nle="premiere"
-                )
-                exported_files.append(f"• Adobe Premiere:   {out_ppro.name}")
-                self.log(f"[OK] Đã xuất XML Adobe Premiere Pro: {out_ppro}")
-
-            total_sec_ui = max(5.0, total_frames / exact_fps)
-            unsynced_sec_ui = (unsynced_zone_start_frame / exact_fps) if unsynced_zone_start_frame is not None else None
-
-            ui_v_tracks = []
-            for idx, tr in enumerate(video_tracks_xml, start=1):
-                code = f"V{idx}"
-                ui_clips = []
-                for c in tr["clips"]:
-                    ui_clips.append({
-                        "name": c["meta"]["path"].name,
-                        "folder": tr["folder"],
-                        "track_code": code,
-                        "start_sec": c["start_frame"] / exact_fps,
-                        "end_sec": c["end_frame"] / exact_fps,
-                        "z_score": c.get("z_score", 0.0),
-                        "drift_ppm": c.get("drift_ppm", 0.0),
-                        "drift_note": c.get("drift_note", ""),
-                        "is_master": c.get("is_master", False),
-                        "is_unsynced": c.get("is_unsynced", False),
-                        "wf_thumb": c.get("wf_thumb", []),
-                    })
-                ui_v_tracks.append({
-                    "code": code,
-                    "folder": tr["folder"],
-                    "role_short": tr["role_short"],
-                    "ui_hex": tr["ui_hex"],
-                    "ui_fill": tr["ui_fill"],
-                    "is_muted": False,
-                    "clips": ui_clips,
-                })
-
-            ui_a_tracks = []
-            for idx, tr in enumerate(audio_tracks_xml, start=1):
-                code = f"A{idx}"
-                ui_clips = []
-                for c in tr["clips"]:
-                    ui_clips.append({
-                        "name": c["meta"]["path"].name,
-                        "folder": tr["folder"],
-                        "track_code": code,
-                        "start_sec": c["start_frame"] / exact_fps,
-                        "end_sec": c["end_frame"] / exact_fps,
-                        "z_score": c.get("z_score", 0.0),
-                        "drift_ppm": c.get("drift_ppm", 0.0),
-                        "drift_note": c.get("drift_note", ""),
-                        "is_master": c.get("is_master", False),
-                        "is_unsynced": c.get("is_unsynced", False),
-                        "wf_thumb": c.get("wf_thumb", []),
-                    })
-                ui_a_tracks.append({
-                    "code": code,
-                    "folder": tr["folder"],
-                    "role_short": tr["role_short"],
-                    "ui_hex": tr["ui_hex"],
-                    "ui_fill": tr["ui_fill"],
-                    "is_muted": tr["is_muted"],
-                    "clips": ui_clips,
-                })
-
-            def _finish_ui():
-                if not self.winfo_exists():
-                    return
-                self.last_export_dir = proj
-                self.btn_open_xml_dir.configure(state="normal")
-                self.kpi_synced.configure(text=f"{synced_clip_count} / {total}")
-                self.kpi_drift.configure(text=f"{drift_fixed_count} clip")
-                self.kpi_unsynced.configure(text=f"{unsynced_clip_count} clip")
-                self.kpi_tracks.configure(text=f"{len(ui_v_tracks)}V • {len(ui_a_tracks)}A")
-                self.mini_timeline.set_synced_data(ui_v_tracks, ui_a_tracks, total_sec_ui, unsynced_sec_ui)
-                self.set_status(
-                    f"Hoàn tất! Đã khớp {synced_clip_count}/{total} clip và xuất XML tại thư mục dự án.",
-                    1.0,
-                )
-                messagebox.showinfo(
-                    "Sync & Xuất XML hoàn tất",
-                    f"Đã đồng bộ {synced_clip_count}/{total} clip thành công!\n\n"
-                    + "\n".join(exported_files)
-                    + "\n\n• Mở trong DaVinci Resolve: Ctrl + Shift + I\n"
-                    + "• Mở trong Premiere Pro: Ctrl + I\n"
-                    + "(Hoặc bấm nút 'Mở thư mục XML' ở góc phải trên màn hình)."
-                )
-
-            self.after(0, _finish_ui)
-
-        except Exception as exc:
-            self.log(f"\n[LỖI HỆ THỐNG]: {exc}")
-            self.set_status(f"Lỗi: {exc}", 0.0)
-            self.after(0, lambda msg=str(exc): messagebox.showerror("Lỗi xử lý", msg))
-        finally:
-            def _reset_btn():
-                self.is_running = False
-                if self.winfo_exists():
-                    self.btn_run.configure(
-                        state="normal",
-                        text="⚡ BẮT ĐẦU SYNC & XUẤT TIMELINE XML",
-                    )
-            self.after(0, _reset_btn)
-
-
-if __name__ == "__main__":
-    app = AudioSyncBentoApp()
-    app.mainloop()
+        y

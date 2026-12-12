@@ -1,4 +1,4 @@
-name: Build AudioSync Pro Bento EXE
+name: Build AudioSync Pro WebView EXE
 
 on:
   push:
@@ -20,18 +20,18 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - name: Setup Python 3.11 (64-bit + Tcl/Tk)
-        uses: actions/setup-python@v5
+      - name: Setup Python 3.11 (64-bit)
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
-      - name: Install Python build & Bento UI dependencies
+      - name: Install Python WebView & DSP dependencies
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
-          python -m pip install customtkinter tkinterdnd2 numpy scipy pillow pyinstaller pyinstaller-hooks-contrib
+          python -m pip install pywebview pythonnet clr_loader numpy scipy pillow pyinstaller pyinstaller-hooks-contrib
           if ($LASTEXITCODE -ne 0) { throw "Failed to install Python dependencies." }
 
       - name: Download standalone static FFmpeg & FFprobe (Win64)
@@ -78,54 +78,59 @@ jobs:
 
           Copy-Item $ffmpegExe.FullName "ffmpeg_bin\ffmpeg.exe" -Force
           Copy-Item $ffprobeExe.FullName "ffmpeg_bin\ffprobe.exe" -Force
-          .\ffmpeg_bin\ffmpeg.exe -version
-          .\ffmpeg_bin\ffprobe.exe -version
 
-      - name: Generate Studio Icon & Compile Standalone Bento EXE
-        shell: pwsh
+      - name: Generate Pastel Studio Icon
+        shell: python
         run: |
-          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-          $pyCode = @'
-          import os
-          import sys
-          import subprocess
           from pathlib import Path
           from PIL import Image, ImageDraw
 
-          if hasattr(sys.stdout, "reconfigure"):
-              sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-          if hasattr(sys.stderr, "reconfigure"):
-              sys.stderr.reconfigure(encoding="utf-8", errors="replace")
-
-          # 1. Generate studio waveform icon (.ico)
           ico_path = Path("app_icon.ico")
           img = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
           draw = ImageDraw.Draw(img)
-          draw.rounded_rectangle([8, 8, 248, 248], radius=52, fill=(18, 22, 31, 255), outline=(56, 189, 248, 220), width=6)
-          draw.rounded_rectangle([20, 20, 236, 236], radius=42, fill=(24, 30, 42, 255))
+          draw.rounded_rectangle([8, 8, 248, 248], radius=54, fill=(244, 246, 251, 255), outline=(99, 102, 241, 255), width=8)
+          draw.rounded_rectangle([22, 22, 234, 234], radius=44, fill=(255, 255, 255, 255))
           mid_y = 128
-          draw.line([(34, mid_y), (222, mid_y)], fill=(71, 85, 105, 180), width=3)
+          draw.line([(36, mid_y), (220, mid_y)], fill=(203, 213, 225, 255), width=3)
           bars = [18, 36, 62, 44, 82, 54, 28, 70, 92, 58, 34, 66, 42, 22]
           for idx, h in enumerate(bars):
               x = 42 + idx * 13
-              draw.rounded_rectangle([x - 3, mid_y - h, x + 3, mid_y - 3], radius=3, fill=(34, 211, 238, 255))
-              draw.rounded_rectangle([x - 3, mid_y + 3, x + 3, mid_y + int(h * 0.88)], radius=3, fill=(251, 146, 60, 255))
+              draw.rounded_rectangle([x - 3, mid_y - h, x + 3, mid_y - 3], radius=3, fill=(59, 130, 246, 255))
+              draw.rounded_rectangle([x - 3, mid_y + 3, x + 3, mid_y + int(h * 0.88)], radius=3, fill=(249, 115, 22, 255))
           lock_x = 42 + 8 * 13
-          draw.line([(lock_x, 26), (lock_x, 230)], fill=(74, 222, 128, 240), width=4)
-          draw.ellipse([lock_x - 8, 24, lock_x + 8, 40], fill=(74, 222, 128, 255))
+          draw.line([(lock_x, 28), (lock_x, 228)], fill=(16, 185, 129, 255), width=5)
+          draw.ellipse([lock_x - 9, 24, lock_x + 9, 42], fill=(16, 185, 129, 255))
           img.save(ico_path, format="ICO", sizes=[(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
 
-          # 2. Locate main Python source file
+      - name: Compile Standalone WebView EXE
+        shell: python
+        run: |
+          import os
+          import sys
+          import ast
+          import subprocess
+          from pathlib import Path
+
           src = Path("audiosync_resolve.py")
           if not src.is_file():
-              excluded = {"_ci_build.py", "_standalone_entry.py", "build_exe.py"}
-              candidates = [p for p in Path(".").glob("*.py") if p.name not in excluded and not p.name.startswith("_")]
-              if len(candidates) == 1:
-                  src = candidates[0]
+              excluded = {"_standalone_entry.py", "build_exe.py"}
+              candidates = [
+                  p for p in Path(".").rglob("*.py")
+                  if p.name not in excluded and not p.name.startswith("_") and "ffmpeg_bin" not in p.parts
+              ]
+              if candidates:
+                  src = max(candidates, key=lambda p: p.stat().st_size)
               else:
                   raise FileNotFoundError("Cannot find audiosync_resolve.py in repository root!")
 
-          print(f"Compiling Bento Studio EXE from: {src}")
+          raw_code = src.read_text(encoding="utf-8-sig")
+          clean_lines = [ln for ln in raw_code.splitlines() if not ln.strip().startswith("```")]
+          code = "\n".join(clean_lines) + "\n"
+          ast.parse(code, filename=str(src))
+
+          entry = Path("_standalone_entry.py")
+          entry.write_text(code, encoding="utf-8")
+
           ffmpeg_exe = Path("ffmpeg_bin/ffmpeg.exe").resolve()
           ffprobe_exe = Path("ffmpeg_bin/ffprobe.exe").resolve()
           sep = os.pathsep
@@ -138,15 +143,18 @@ jobs:
               "--windowed",
               "--noupx",
               "--name", "AudioSync_Resolve_Pro",
-              "--icon", str(ico_path.resolve()),
-              "--collect-all", "customtkinter",
-              "--collect-all", "tkinterdnd2",
+              "--icon", str(Path("app_icon.ico").resolve()),
+              "--collect-all", "webview",
+              "--collect-all", "pythonnet",
+              "--collect-all", "clr_loader",
+              "--hidden-import", "webview",
+              "--hidden-import", "clr",
               "--add-binary", f"{ffmpeg_exe}{sep}.",
               "--add-binary", f"{ffprobe_exe}{sep}.",
               "--exclude-module", "matplotlib",
               "--exclude-module", "pandas",
               "--exclude-module", "pytest",
-              str(src),
+              str(entry),
           ]
           subprocess.run(cmd, check=True)
 
@@ -154,20 +162,16 @@ jobs:
           if not exe_out.is_file() or exe_out.stat().st_size < 25 * 1024 * 1024:
               raise RuntimeError("Output EXE is missing or incomplete!")
 
-          size_mb = exe_out.stat().st_size / (1024 * 1024)
-          print(f"BUILD SUCCESS: {exe_out} ({size_mb:.1f} MB)")
-          '@
-          [System.IO.File]::WriteAllText("$PWD\_ci_build.py", $pyCode, [System.Text.UTF8Encoding]::new($false))
-          python -X utf8 _ci_build.py
-          if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed with exit code $LASTEXITCODE" }
+          print(f"BUILD SUCCESS: {exe_out} ({exe_out.stat().st_size / (1024 * 1024):.1f} MB)")
 
       - name: Upload EXE to Actions Artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: AudioSync_Resolve_Pro_Bento_Win64
+          name: AudioSync_Resolve_Pro_Win64
           path: dist/AudioSync_Resolve_Pro.exe
           if-no-files-found: error
           retention-days: 90
+          overwrite: true
 
       - name: Publish direct EXE to GitHub Releases
         shell: pwsh
@@ -175,11 +179,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $tag = "v2.5.$env:GITHUB_RUN_NUMBER"
+          $tag = "v3.5.$env:GITHUB_RUN_NUMBER"
           if ([int]$env:GITHUB_RUN_ATTEMPT -gt 1) {
             $tag = "$tag-r$env:GITHUB_RUN_ATTEMPT"
           }
           gh release create $tag "dist/AudioSync_Resolve_Pro.exe" `
             --target $env:GITHUB_SHA `
-            --title "AudioSync Pro Bento Studio ($tag) - Resolve & Premiere" `
-            --notes "Bento Dark Studio UI + Interactive Mini-Timeline Windows 64-bit EXE (Drag & Drop, Dual-NLE Premiere + Resolve, Clock Drift Fix, Auto Track Sort & Scratch Mute)."
+            --title "AudioSync Pro Pastel WebView ($tag) - Resolve & Premiere" `
+            --notes "Native Edge WebView2 HTML/CSS Pastel Bento UI + Python FFmpeg DSP Engine (1 Camera = 1 Track, Dual-NLE DaVinci Resolve + Premiere Pro)."

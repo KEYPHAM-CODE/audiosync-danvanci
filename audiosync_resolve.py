@@ -2331,4 +2331,611 @@ PASTEL_BENTO_HTML = r"""<!DOCTYPE html>
         <div style="display:flex;align-items:center;gap:6px;">
           <span class="opt-label">Độ nhạy Z:</span>
           <input id="zSlider" type="range" min="5" max="14" step="0.5" value="7.5" style="width:70px;accent-color:var(--indigo);" oninput="document.getElementById('zVal').innerText=parseFloat(this.value).toFixed(1);pushSettings();" />
-          <span id="zVal" style="font-family:Consolas,monospace;font-weight:800;color:var(--indigo);width:
+          <span id="zVal" style="font-family:Consolas,monospace;font-weight:800;color:var(--indigo);width:26px;">7.5</span>
+        </div>
+      </div>
+      <div class="opt-row" style="justify-content:space-between;">
+        <div style="display:flex;align-items:center;gap:6px;">
+          <span class="opt-label">B-Roll không tiếng:</span>
+          <select id="brollSelect" onchange="pushSettings()">
+            <option value="chrono_time">Xếp đúng giờ quay (Kiểu Syncaila 3)</option>
+            <option value="tail">Gom gọn về cuối Track</option>
+          </select>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <label class="switch-lbl" title="Thu gọn các khoảng trống không có máy nào quay (>10s) học từ KlikSync">
+            <input id="chkRemoveGaps" type="checkbox" style="accent-color:var(--indigo);" onchange="pushSettings()" />
+            Đóng khoảng trống
+          </label>
+          <select id="scratchSelect" onchange="pushSettings(true)">
+            <option value="mute_and_disable">Mute + Disable Nháp</option>
+            <option value="mute_track_only">Chỉ Mute Track</option>
+            <option value="strip_scratch">Bỏ hẳn Tiếng Nháp</option>
+          </select>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ROW 2: CARD 3 (DEVICES) & CARD 4 (KPI + ETA + RUN) -->
+  <div class="bento-mid">
+    <div class="card" style="min-height:0;">
+      <div class="card-hdr">
+        <span class="card-title">3. Danh sách Track thiết bị thật</span>
+        <span id="cacheInfoHint" style="font-size:11px;color:var(--muted);font-weight:600;">Bấm nhãn màu đổi Vai trò • Gạt Giữ / Mute / Bỏ tiếng</span>
+      </div>
+      <div id="deviceList" class="device-list">
+        <div class="device-empty">
+          Chưa chọn thư mục quay.<br/>
+          Chọn thư mục để xem <b>⏱ Thời gian Sync ước tính</b> hoặc bấm thẳng nút <b>⚡ PHÂN TÍCH & XUẤT XML</b> bên phải!
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="kpi-grid">
+        <div class="kpi-box" style="background:#DCFCE7;color:#065F46;">
+          <span class="kpi-lbl">CLIP ĐÃ ĐỒNG BỘ</span>
+          <span id="kpiSynced" class="kpi-val">— / —</span>
+        </div>
+        <div class="kpi-box" style="background:#DBEAFE;color:#1E40AF;">
+          <span class="kpi-lbl">TỔNG TRACK GỌN</span>
+          <span id="kpiTracks" class="kpi-val">0V • 0A</span>
+        </div>
+        <div class="kpi-box" style="background:#FFEDD5;color:#9A3412;">
+          <span class="kpi-lbl">CẮT KHÍT MÉP (1 TRACK)</span>
+          <span id="kpiTrimmed" class="kpi-val">0 điểm</span>
+        </div>
+        <div class="kpi-box" style="background:#F3E8FF;color:#6B21A8;">
+          <span id="kpiTimeLbl" class="kpi-lbl">ƯỚC TÍNH THỜI GIAN</span>
+          <span id="kpiTimeVal" class="kpi-val">— giây</span>
+        </div>
+      </div>
+
+      <div class="cta-wrap">
+        <div class="eta-row">
+          <span id="statusText" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:68%;">Sẵn sàng phân tích sóng âm thật</span>
+          <span id="liveEtaBadge" class="eta-badge">ETA: --</span>
+        </div>
+        <div class="prog-track"><div id="progFill" class="prog-fill"></div></div>
+        <button id="btnRunSync" class="btn btn-primary btn-cta" onclick="runRealSync()">⚡ PHÂN TÍCH SÓNG ÂM & XUẤT XML NGAY</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ROW 3: PASTEL TIMELINE -->
+  <div class="timeline-card">
+    <div class="card-hdr">
+      <div style="display:flex;align-items:center;gap:10px;">
+        <span class="card-title">4. Sơ đồ Timeline đã đồng bộ (Xanh: Khớp sóng âm • Tím: Xếp theo giờ quay)</span>
+        <span id="tlBadge" class="tag-pill" style="background:#E2E8F0;color:#475569;border-color:#CBD5E1;">SẴN SÀNG</span>
+      </div>
+      <div class="tl-controls">
+        <button id="btnReplay" class="btn" style="padding:4px 10px;background:#EEF2FF;color:#4F46E5;border-color:#C7D2FE;font-weight:700;" disabled onclick="startQuickSlideAnimation()">▶ Xem chuyển động khớp (0.8s)</button>
+        <label class="switch-lbl">
+          <input id="chkHideScratch" type="checkbox" style="accent-color:var(--indigo);" onchange="drawTimeline()" />
+          Ẩn Tiếng Nháp
+        </label>
+        <div style="display:flex;align-items:center;gap:5px;">
+          <span class="opt-label">Zoom:</span>
+          <input id="zoomRange" type="range" min="1" max="10" step="0.1" value="1" style="width:92px;accent-color:var(--indigo);" oninput="setZoom(parseFloat(this.value))" />
+          <span id="zoomLbl" style="font-family:Consolas,monospace;font-weight:800;color:var(--indigo);width:36px;">1.0x</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="canvas-wrap" id="canvasWrap">
+      <canvas id="tlCanvas"></canvas>
+    </div>
+
+    <div class="inspector-bar">
+      <span id="inspectorText">💡 Chọn thư mục quay để phần mềm tính trước thời gian Sync và xuất file _Resolve.xml & _Premiere.xml.</span>
+      <span style="font-size:11px;color:var(--muted);white-space:nowrap;">Ctrl + Lăn chuột: Thu phóng • Kéo chuột: Trượt ngang</span>
+    </div>
+  </div>
+</div>
+
+<!-- LOG MODAL -->
+<div id="logModal" class="modal-backdrop" onclick="if(event.target===this) toggleLogModal(false)">
+  <div class="modal-box">
+    <div class="card-hdr">
+      <span class="card-title">Nhật ký kỹ thuật Coarse-to-Fine GCC-PHAT, Chronology & Thời gian Sync</span>
+      <button class="btn" onclick="toggleLogModal(false)">Đóng ✕</button>
+    </div>
+    <pre id="logPre" class="log-pre">Chưa có nhật ký phân tích.</pre>
+  </div>
+</div>
+
+<script>
+const HEADER_W = 192, RULER_H = 26, ROW_H = 40, ROW_GAP = 6;
+let appState = { nle: 'both', hasProject: false };
+let tlMode = 'empty', vTracks = [], aTracks = [], totalSec = 100.0, unsyncedSec = null;
+let zoom = 1.0, panPx = 0.0, scrollY = 0.0, contentH = 240, hoverX = null, selectedClip = null, hitBoxes = [];
+let animReq = null, isAnimating = false, animStartMs = 0, pollTimer = null;
+
+const canvas = document.getElementById('tlCanvas');
+const ctx = canvas.getContext('2d');
+
+function formatTC(sec) {
+  sec = Math.max(0, Number(sec) || 0);
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = (sec % 60).toFixed(1).padStart(4, '0');
+  return h > 0 ? `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}:${s}` : `${String(m).padStart(2,'0')}:${s}`;
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  const rad = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rad);
+  ctx.arcTo(x + w, y + h, x, y + h, rad);
+  ctx.arcTo(x, y + h, x, y, rad);
+  ctx.arcTo(x, y, x + w, y, rad);
+  ctx.closePath();
+}
+
+async function apiCall(path, body = null) {
+  const opts = body ? { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body) } : { method: 'GET' };
+  const res = await fetch(path, opts);
+  return await res.json();
+}
+
+async function initApp() {
+  try {
+    const st = await apiCall('/api/init');
+    if (st && st.settings) applySettingsToInputs(st.settings);
+    if (st && st.state && st.state.project_dir) renderProjectState(st.state);
+  } catch (e) {}
+  drawTimeline();
+}
+
+function applySettingsToInputs(s) {
+  appState.nle = s.nle || 'both';
+  document.querySelectorAll('#nleGroup .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.val === appState.nle));
+  document.getElementById('fpsSelect').value = s.fps || 'Auto';
+  document.getElementById('layoutSelect').value = s.track_layout || 'single_track';
+  document.getElementById('brollSelect').value = s.broll_mode || 'chrono_time';
+  document.getElementById('chkRemoveGaps').checked = Boolean(s.remove_gaps);
+  document.getElementById('scratchSelect').value = s.scratch_mode || 'mute_and_disable';
+  document.getElementById('zSlider').value = s.z_thresh || 7.5;
+  document.getElementById('zVal').innerText = Number(s.z_thresh || 7.5).toFixed(1);
+}
+
+function setNle(val) {
+  appState.nle = val;
+  document.querySelectorAll('#nleGroup .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.val === val));
+  pushSettings();
+}
+
+async function pushSettings(refreshPreview = false) {
+  const payload = {
+    nle: appState.nle,
+    fps: document.getElementById('fpsSelect').value,
+    track_layout: document.getElementById('layoutSelect').value,
+    broll_mode: document.getElementById('brollSelect').value,
+    remove_gaps: document.getElementById('chkRemoveGaps').checked,
+    scratch_mode: document.getElementById('scratchSelect').value,
+    z_thresh: parseFloat(document.getElementById('zSlider').value)
+  };
+  const resp = await apiCall('/api/settings', payload);
+  if (refreshPreview && resp.state) renderProjectState(resp.state);
+}
+
+async function browseFolder() {
+  const resp = await apiCall('/api/browse', {});
+  if (resp.cancelled) return false;
+  if (!resp.ok) { alert(resp.error || 'Không thể mở thư mục.'); return false; }
+  renderProjectState(resp.state);
+  return true;
+}
+
+async function loadFromInput() {
+  const p = document.getElementById('pathInput').value.trim();
+  if (!p) return false;
+  const resp = await apiCall('/api/load_path', { path: p });
+  if (!resp.ok) { alert(resp.error); return false; }
+  renderProjectState(resp.state);
+  return true;
+}
+
+async function onMasterChange() {
+  const m = document.getElementById('masterSelect').value;
+  const resp = await apiCall('/api/update_device', { master_folder: m });
+  if (resp.ok) renderProjectState(resp.state);
+}
+
+async function cycleDeviceRole(folder) {
+  const resp = await apiCall('/api/update_device', { folder, action: 'cycle_role' });
+  if (resp.ok) renderProjectState(resp.state);
+}
+
+async function setDeviceAudio(folder, audio_state) {
+  const resp = await apiCall('/api/update_device', { folder, action: 'set_audio', audio_state });
+  if (resp.ok) renderProjectState(resp.state);
+}
+
+function renderProjectState(st) {
+  appState.hasProject = Boolean(st.project_dir);
+  document.getElementById('pathInput').value = st.project_dir || '';
+  document.getElementById('btnOpenDir').disabled = !st.can_open_export;
+
+  const est = st.estimate;
+  if (est) {
+    document.getElementById('estHeaderBadge').innerText =
+      `⏱ Ước tính: ${est.estimated_label} (${est.cpu_threads} luồng CPU)`;
+    document.getElementById('kpiTimeLbl').innerText = 'ƯỚC TÍNH THỜI GIAN';
+    document.getElementById('kpiTimeVal').innerText = est.estimated_label;
+    document.getElementById('liveEtaBadge').innerText = `Dự kiến: ${est.estimated_label}`;
+    document.getElementById('cacheInfoHint').innerText =
+      `Cache sẵn có: ${est.cached_files}/${est.total_files} file • Dữ liệu giải mã mới: ${est.uncached_mb} MB`;
+  }
+
+  const sel = document.getElementById('masterSelect');
+  sel.innerHTML = '';
+  const autoOpt = document.createElement('option');
+  autoOpt.value = '__AUTO_GRAPH__';
+  autoOpt.innerText = '✨ Tự động Graph Sync + Chronology';
+  if (st.master_folder === '__AUTO_GRAPH__') autoOpt.selected = true;
+  sel.appendChild(autoOpt);
+
+  st.folder_list.forEach(fn => {
+    const opt = document.createElement('option');
+    opt.value = fn; opt.innerText = `📌 Khóa theo Master: ${fn}`;
+    if (fn === st.master_folder) opt.selected = true;
+    sel.appendChild(opt);
+  });
+
+  renderDeviceRows(st.devices);
+  document.getElementById('kpiSynced').innerText = `— / ${st.total_clips}`;
+  document.getElementById('kpiTracks').innerText = `${st.v_count}V • ${st.a_count}A`;
+  document.getElementById('kpiTrimmed').innerText = '0 điểm';
+  document.getElementById('toastPill').style.display = 'none';
+  document.getElementById('statusText').innerText =
+    `Đã nạp '${st.project_name}' (${st.total_clips} file) — Bấm PHÂN TÍCH & XUẤT XML NGAY`;
+
+  buildPreviewTracksFromDevices(st.devices);
+}
+
+function renderDeviceRows(devices) {
+  const box = document.getElementById('deviceList');
+  if (!devices || !devices.length) {
+    box.innerHTML = '<div class="device-empty">Chưa chọn thư mục quay.</div>';
+    return;
+  }
+  box.innerHTML = '';
+  devices.forEach(d => {
+    const row = document.createElement('div');
+    row.className = 'dev-row';
+    const star = d.is_master ? '★ ' : '';
+    const opts = d.has_video ? [['clean','Giữ tiếng'],['mute','Mute nháp'],['strip','Bỏ tiếng']] : [['clean','Giữ tiếng'],['mute','Mute nháp']];
+    const segHtml = opts.map(([k, lbl]) => {
+      const cls = d.audio_state === k ? `on-${k}` : '';
+      return `<button class="${cls}" onclick="setDeviceAudio('${d.folder.replace(/'/g,"\\'")}', '${k}')">${lbl}</button>`;
+    }).join('');
+
+    row.innerHTML = `
+      <div class="dev-bar" style="background:${d.stroke}"></div>
+      <div class="dev-name" style="color:${d.is_master ? '#4F46E5' : '#1E293B'}">${star}${d.folder}</div>
+      <span class="dev-count">${d.count} file</span>
+      <button class="role-chip" style="background:${d.fill};color:${d.text};" onclick="cycleDeviceRole('${d.folder.replace(/'/g,"\\'")}')">${d.role_label}</button>
+      <span class="track-chip" style="background:${d.fill};color:${d.text};">${d.track_badge}</span>
+      <div class="mini-seg">${segHtml}</div>
+    `;
+    box.appendChild(row);
+  });
+}
+
+function buildPreviewTracksFromDevices(devices) {
+  stopAnim();
+  tlMode = 'preview'; totalSec = 100.0; unsyncedSec = null; vTracks = []; aTracks = [];
+  const scratchMode = document.getElementById('scratchSelect').value;
+
+  devices.filter(d => d.has_video).forEach((d, i) => {
+    const n = Math.min(6, Math.max(1, d.count)), span = 88 / n, clips = [];
+    for (let b = 0; b < n; b++) {
+      const s = 4 + b * span, e = s + span * 0.86;
+      clips.push({ uid: i*10+b, name: `${d.folder} (${d.count} clip)`, folder: d.folder, track_code: `V${i+1}`, pre_s: s, pre_e: e, target_s: s, target_e: e, cur_s: s, cur_e: e, wf: [] });
+    }
+    vTracks.push({ code: `V${i+1}`, folder: d.folder, role_short: d.role_short, stroke: d.stroke, fill: d.fill, wave: d.wave, text: d.text, badge: d.badge, is_muted: false, clips });
+  });
+
+  devices.filter(d => d.audio_state !== 'strip' && !(d.audio_state === 'mute' && scratchMode === 'strip_scratch')).forEach((d, i) => {
+    const n = d.role === 'MIXER' ? 1 : Math.min(6, Math.max(1, d.count)), span = 90 / n, clips = [];
+    for (let b = 0; b < n; b++) {
+      const s = 3 + b * span, e = s + span * (n===1 ? 0.96 : 0.86);
+      clips.push({ uid: 100+i*10+b, name: `${d.folder} (${d.count} file)`, folder: d.folder, track_code: `A${i+1}`, pre_s: s, pre_e: e, target_s: s, target_e: e, cur_s: s, cur_e: e, wf: [] });
+    }
+    aTracks.push({ code: `A${i+1}`, folder: d.folder, role_short: d.role_short, stroke: d.stroke, fill: d.fill, wave: d.wave, text: d.text, badge: d.badge, is_muted: d.audio_state === 'mute', clips });
+  });
+
+  setBadge('ĐÃ TÍNH XONG THỜI GIAN DỰ KIẾN — SẴN SÀNG SYNC', '#EEF2FF', '#4F46E5');
+  document.getElementById('btnReplay').disabled = true;
+  drawTimeline();
+}
+
+async function runRealSync() {
+  const typedPath = document.getElementById('pathInput').value.trim();
+  if (!appState.hasProject) {
+    const ok = typedPath ? await loadFromInput() : await browseFolder();
+    if (!ok) return;
+  }
+
+  const resp = await apiCall('/api/start_sync', {});
+  if (resp.need_folder) {
+    const ok = await browseFolder();
+    if (!ok) return;
+    return runRealSync();
+  }
+  if (!resp.ok) { alert(resp.error); return; }
+
+  document.getElementById('btnRunSync').disabled = true;
+  document.getElementById('btnRunSync').innerText = '⏳ ĐANG CHẠY COARSE-TO-FINE GCC-PHAT...';
+  document.getElementById('kpiTimeLbl').innerText = 'ĐANG CHẠY / CÒN LẠI';
+  setBadge('ĐANG ĐỒNG BỘ SÓNG ÂM ĐA LUỒNG...', '#FEF3C7', '#B45309');
+
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = setInterval(pollSyncStatus, 110);
+}
+
+async function pollSyncStatus() {
+  try {
+    const st = await apiCall('/api/status');
+    document.getElementById('progFill').style.width = `${Math.round((st.progress || 0) * 100)}%`;
+    document.getElementById('statusText').innerText = st.status_text || '';
+
+    if (st.is_running) {
+      const etaTxt = st.eta_sec < 1.0 ? '< 1s' : `~${st.eta_sec.toFixed(1)}s`;
+      const spdTxt = st.speed_mb_s > 0 ? ` • ${st.speed_mb_s.toFixed(0)} MB/s` : '';
+      document.getElementById('liveEtaBadge').innerText = `Đã chạy: ${st.elapsed_sec.toFixed(1)}s | Còn: ${etaTxt}${spdTxt}`;
+      document.getElementById('kpiTimeVal').innerText = `Còn ${etaTxt}`;
+    }
+
+    if (st.logs && st.logs.length) document.getElementById('logPre').innerText = st.logs.join('\n');
+
+    if (!st.is_running) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+      document.getElementById('btnRunSync').disabled = false;
+      document.getElementById('btnRunSync').innerText = '⚡ PHÂN TÍCH SÓNG ÂM & XUẤT XML NGAY';
+      if (st.result) applySyncResultInstant(st.result);
+    }
+  } catch (e) {}
+}
+
+function applySyncResultInstant(r) {
+  document.getElementById('kpiSynced').innerText = `${r.synced_count} / ${r.total_count}`;
+  document.getElementById('kpiTracks').innerText = `${r.v_tracks.length}V • ${r.a_tracks.length}A`;
+  document.getElementById('kpiTrimmed').innerText = `${r.trimmed_count} điểm`;
+  document.getElementById('kpiTimeLbl').innerText = 'THỜI GIAN THỰC TẾ';
+  document.getElementById('kpiTimeVal').innerText = `${r.actual_time_sec.toFixed(2)} giây`;
+  document.getElementById('liveEtaBadge').innerText = `Xong trong ${r.actual_time_sec.toFixed(2)}s (Dự kiến: ${r.estimated_time_sec.toFixed(1)}s)`;
+  document.getElementById('btnOpenDir').disabled = false;
+
+  const toast = document.getElementById('toastPill');
+  toast.innerText = `✓ Hoàn tất ${r.actual_time_sec.toFixed(2)}s • Đã xuất ${r.exported_files.join(' & ')}`;
+  toast.style.display = 'inline-block';
+
+  vTracks = r.v_tracks; aTracks = r.a_tracks; totalSec = r.total_sec; unsyncedSec = r.unsynced_sec;
+  tlMode = 'synced';
+  document.getElementById('btnReplay').disabled = false;
+
+  snapAllClips();
+  const chronoNote = r.chrono_count > 0 ? ` (${r.audio_synced_count} khớp âm + ${r.chrono_count} xếp theo giờ quay)` : '';
+  setBadge(`✓ ĐÃ ĐỒNG BỘ ${r.synced_count}/${r.total_count} CLIP TRONG ${r.actual_time_sec.toFixed(2)}s`, '#DCFCE7', '#065F46');
+  document.getElementById('inspectorText').innerText =
+    `✅ Hoàn tất${chronoNote}! Đã xuất ${r.exported_files.join(' & ')} ngay trong thư mục gốc.`;
+  drawTimeline();
+}
+
+async function openExportDir() { await apiCall('/api/open_export_dir', {}); }
+
+async function toggleLogModal(show) {
+  const m = document.getElementById('logModal');
+  if (show) {
+    try {
+      const st = await apiCall('/api/status');
+      if (st.logs && st.logs.length) document.getElementById('logPre').innerText = st.logs.join('\n');
+    } catch (e) {}
+    m.style.display = 'flex';
+  } else m.style.display = 'none';
+}
+
+function setBadge(text, bg, color) {
+  const b = document.getElementById('tlBadge');
+  b.innerText = text; b.style.background = bg; b.style.color = color; b.style.borderColor = color + '44';
+}
+
+function stopAnim() { if (animReq) cancelAnimationFrame(animReq); animReq = null; isAnimating = false; }
+
+function snapAllClips() {
+  [...vTracks, ...aTracks].forEach(tr => tr.clips.forEach(c => {
+    c.cur_s = c.target_s; c.cur_e = c.target_e; c.state = 'locked';
+  }));
+}
+
+function startQuickSlideAnimation() {
+  if (tlMode !== 'synced') return;
+  stopAnim();
+  [...vTracks, ...aTracks].forEach(tr => tr.clips.forEach(c => {
+    if (c.is_master) { c.cur_s = c.target_s; c.cur_e = c.target_e; c.state = 'locked'; }
+    else { c.cur_s = c.pre_s; c.cur_e = c.pre_e; c.state = 'sliding'; }
+  }));
+  animStartMs = performance.now(); isAnimating = true;
+  animReq = requestAnimationFrame(tickQuickAnim);
+}
+
+function tickQuickAnim(now) {
+  const u = Math.min(1, (now - animStartMs) / 760), ease = 1 - Math.pow(1 - u, 3);
+  [...vTracks, ...aTracks].forEach(tr => tr.clips.forEach(c => {
+    if (c.is_master) return;
+    const len = c.target_e - c.target_s;
+    c.cur_s = c.pre_s + (c.target_s - c.pre_s) * ease;
+    c.cur_e = c.cur_s + len;
+    c.state = u < 1 ? 'sliding' : 'locked';
+  }));
+  drawTimeline();
+  if (u < 1) animReq = requestAnimationFrame(tickQuickAnim);
+  else { isAnimating = false; snapAllClips(); drawTimeline(); }
+}
+
+function setZoom(val) {
+  zoom = Math.max(1.0, Math.min(10.0, val));
+  document.getElementById('zoomRange').value = zoom;
+  document.getElementById('zoomLbl').innerText = zoom.toFixed(1) + 'x';
+  clampPan(); drawTimeline();
+}
+
+function clampPan() {
+  const rect = canvas.getBoundingClientRect();
+  const availW = Math.max(120, rect.width - HEADER_W - 16);
+  panPx = Math.max(0, Math.min(panPx, Math.max(0, availW * zoom - availW)));
+  scrollY = Math.max(0, Math.min(scrollY, Math.max(0, contentH - rect.height)));
+}
+
+function drawTimeline() {
+  const wrap = document.getElementById('canvasWrap'), rect = wrap.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1, W = Math.max(300, rect.width), H = Math.max(160, rect.height);
+  if (canvas.width !== Math.floor(W * dpr) || canvas.height !== Math.floor(H * dpr)) {
+    canvas.width = Math.floor(W * dpr); canvas.height = Math.floor(H * dpr);
+  }
+  ctx.save(); ctx.scale(dpr, dpr); ctx.clearRect(0, 0, W, H); hitBoxes = [];
+
+  if (tlMode === 'empty') {
+    ctx.fillStyle = '#475569'; ctx.font = '700 13.5px "Segoe UI", sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('CHỌN THƯ MỤC ĐỂ XEM THỜI GIAN SYNC ƯỚC TÍNH & ĐỒNG BỘ', W / 2, H / 2 - 8);
+    ctx.fillStyle = '#94A3B8'; ctx.font = '600 12px "Segoe UI", sans-serif';
+    ctx.fillText('Hỗ trợ cả thư mục chia sẵn từng máy lẫn thư mục phẳng chứa chung tất cả file MP4 / MOV / WAV', W / 2, H / 2 + 15);
+    ctx.restore(); return;
+  }
+
+  const hideScratch = document.getElementById('chkHideScratch').checked;
+  const visV = [...vTracks].reverse(), visA = aTracks.filter(t => !(hideScratch && t.is_muted));
+  const topPad = 8;
+  contentH = topPad + visV.length * (ROW_H + ROW_GAP) + RULER_H + 8 + visA.length * (ROW_H + ROW_GAP) + 10;
+  clampPan();
+
+  ctx.save(); ctx.translate(0, -scrollY);
+  const availW = Math.max(120, W - HEADER_W - 16), virtualW = availW * zoom;
+  const secToX = (s) => HEADER_W + (s / Math.max(0.01, totalSec)) * virtualW - panPx;
+
+  if (tlMode === 'synced' && unsyncedSec !== null) {
+    const ux = Math.max(HEADER_W, secToX(unsyncedSec));
+    if (ux < W) {
+      ctx.fillStyle = '#FDF2F8'; ctx.fillRect(ux, 0, W - ux, Math.max(H, contentH));
+      ctx.strokeStyle = '#F472B6'; ctx.setLineDash([4, 3]);
+      ctx.beginPath(); ctx.moveTo(ux, 0); ctx.lineTo(ux, Math.max(H, contentH)); ctx.stroke(); ctx.setLineDash([]);
+    }
+  }
+
+  const rawStep = totalSec / Math.max(4, (availW / 105) * zoom);
+  const niceSteps = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800];
+  const tickStep = niceSteps.find(s => s >= rawStep) || 1800, ticks = [];
+  for (let t = 0; t <= totalSec + 1e-4; t += tickStep) {
+    const tx = secToX(t);
+    if (tx >= HEADER_W + 2 && tx <= W - 6) {
+      ticks.push([tx, t]);
+      ctx.strokeStyle = '#EEF2F7'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(tx, 0); ctx.lineTo(tx, Math.max(H, contentH)); ctx.stroke();
+    }
+  }
+
+  let y = topPad;
+  visV.forEach(tr => { drawTrackLane(tr, y, W, secToX, true); y += ROW_H + ROW_GAP; });
+
+  const ry1 = y + 1;
+  ctx.fillStyle = '#F1F5F9'; ctx.fillRect(HEADER_W, ry1, W - HEADER_W, RULER_H);
+  ctx.strokeStyle = '#E2E8F0'; ctx.strokeRect(HEADER_W, ry1, W - HEADER_W, RULER_H);
+  ticks.forEach(([tx, tv]) => {
+    ctx.strokeStyle = '#94A3B8';
+    ctx.beginPath(); ctx.moveTo(tx, ry1); ctx.lineTo(tx, ry1 + 5); ctx.moveTo(tx, ry1 + RULER_H - 5); ctx.lineTo(tx, ry1 + RULER_H); ctx.stroke();
+    if (tlMode === 'synced') {
+      ctx.fillStyle = '#64748B'; ctx.font = '600 10px Consolas, monospace'; ctx.textAlign = 'left';
+      ctx.fillText(formatTC(tv), tx + 4, ry1 + 16);
+    }
+  });
+
+  y = ry1 + RULER_H + 6;
+  visA.forEach(tr => { drawTrackLane(tr, y, W, secToX, false); y += ROW_H + ROW_GAP; });
+  drawLeftHeaders(visV, visA, topPad, ry1, Math.max(H, contentH));
+  ctx.restore();
+
+  if (tlMode === 'synced' && !isAnimating && hoverX !== null && hoverX > HEADER_W) {
+    const rel = (hoverX - HEADER_W) + panPx;
+    if (rel >= 0 && rel <= virtualW) {
+      const tSec = (rel / virtualW) * totalSec;
+      ctx.strokeStyle = '#10B981'; ctx.lineWidth = 1.2; ctx.setLineDash([4, 3]);
+      ctx.beginPath(); ctx.moveTo(hoverX, 0); ctx.lineTo(hoverX, H); ctx.stroke(); ctx.setLineDash([]);
+      const bx = Math.min(W - 34, Math.max(HEADER_W + 34, hoverX));
+      roundRect(ctx, bx - 30, 4, 60, 17, 5);
+      ctx.fillStyle = '#DCFCE7'; ctx.fill(); ctx.strokeStyle = '#10B981'; ctx.stroke();
+      ctx.fillStyle = '#065F46'; ctx.font = '700 10px Consolas, monospace'; ctx.textAlign = 'center';
+      ctx.fillText(formatTC(tSec), bx, 16);
+    }
+  }
+  ctx.restore();
+}
+
+function drawTrackLane(tr, y1, W, secToX, isVideo) {
+  ctx.fillStyle = tr.is_muted ? '#F8FAFC' : '#FFFFFF';
+  ctx.fillRect(HEADER_W + 1, y1, W - HEADER_W, ROW_H);
+  ctx.strokeStyle = '#F1F5F9'; ctx.beginPath(); ctx.moveTo(HEADER_W, y1 + ROW_H); ctx.lineTo(W, y1 + ROW_H); ctx.stroke();
+
+  tr.clips.forEach(clip => {
+    const s = clip.cur_s !== undefined ? clip.cur_s : clip.target_s;
+    const e = clip.cur_e !== undefined ? clip.cur_e : clip.target_e;
+    const x1 = secToX(s), x2 = secToX(e);
+    if (x2 < HEADER_W + 2 || x1 > W) return;
+
+    const cx1 = Math.max(HEADER_W + 2, x1), cx2 = Math.min(W - 3, Math.max(cx1 + 5, x2));
+    const cw = cx2 - cx1, ch = ROW_H - 4, cy = y1 + 2;
+    const isSel = (selectedClip === clip), mutedLook = tr.is_muted && (clip.state || 'locked') === 'locked';
+    const isChrono = clip.sync_method === 'chrono_time';
+
+    const bg = mutedLook ? '#F1F5F9' : (isChrono ? '#F3E8FF' : tr.fill);
+    const border = isSel ? '#1E293B' : (mutedLook ? '#94A3B8' : (isChrono ? '#9333EA' : tr.stroke));
+
+    ctx.save();
+    roundRect(ctx, cx1, cy, cw, ch, 7);
+    ctx.fillStyle = bg; ctx.fill();
+    ctx.lineWidth = isSel ? 2 : 1.2;
+    if (mutedLook && !isSel) ctx.setLineDash([4, 3]);
+    ctx.strokeStyle = border; ctx.stroke(); ctx.setLineDash([]);
+    ctx.clip();
+
+    if (isVideo) {
+      ctx.fillStyle = isChrono ? '#E9D5FF' : tr.badge;
+      ctx.fillRect(cx1, cy, cw, 7);
+    } else {
+      ctx.fillStyle = border; ctx.fillRect(cx1, cy, cw, 3);
+    }
+
+    const wf = clip.wf || [];
+    if (wf.length && cw >= 10) {
+      const nBars = Math.min(wf.length, Math.max(4, Math.floor(cw / 3.6)));
+      const maxH = isVideo ? (ch - 13) : (ch - 10), baseY = cy + ch - 2, step = (cw - 4) / nBars;
+      ctx.fillStyle = mutedLook ? '#CBD5E1' : tr.wave;
+      for (let i = 0; i < nBars; i++) {
+        const amp = wf[Math.min(wf.length - 1, Math.floor((i / nBars) * wf.length))];
+        const bh = Math.max(2, amp * maxH);
+        ctx.fillRect(cx1 + 2 + i * step, baseY - bh, Math.max(1.4, step * 0.62), bh);
+      }
+    }
+
+    if (cw >= 38) {
+      const tag = isChrono ? '🕒 ' : (clip.trimmed ? '✂ ' : '');
+      ctx.fillStyle = mutedLook ? '#64748B' : (isChrono ? '#6B21A8' : tr.text);
+      ctx.font = '700 10.5px "Segoe UI", sans-serif'; ctx.textAlign = 'left';
+      ctx.fillText(tag + clip.name, cx1 + 6, cy + (isVideo ? 18 : 15));
+    }
+    ctx.restore();
+
+    if (tlMode === 'synced') hitBoxes.push({ x1: cx1, y1: cy - scrollY, x2: cx2, y2: cy + ch - scrollY, clip });
+  });
+}
+
+function drawLeftHeaders(visV, visA, topPad, ry1, totalH) {
+  ctx.fillStyle = '#F8FAFC'; ctx.fillRect(0, 0, HEADER_W, totalH);
+  ctx.strokeStyle = '#CBD5E1'; ctx.beginPath(); ctx.moveTo(HEADER_W, 0); ctx.lineTo(HEADER_W, totalH); ctx.stroke();
+  ctx.fillStyle = '#F1F5F9'; ctx.fillRect(0, ry1, HEADER_W, RULER_H);
+  ctx.strokeStyle = '#E2E8F0'; ctx.strokeRect(0, ry1, HEADER_W, RULER_H);
+  ctx.fillStyle = '#64748B'; ctx.font = '800 9.5px "Segoe UI", sans-serif'; ctx.textAlign = 'left';
+  ctx.fillText('HÌNH (V) ▲   │   ▼ TIẾNG (A)', 12, ry1 + 16);

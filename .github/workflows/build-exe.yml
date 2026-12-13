@@ -111,22 +111,37 @@ jobs:
           import subprocess
           from pathlib import Path
 
-          src = Path("audiosync_resolve.py")
-          if not src.is_file():
-              excluded = {"_standalone_entry.py", "build_exe.py"}
-              candidates = [
-                  p for p in Path(".").rglob("*.py")
-                  if p.name not in excluded and not p.name.startswith("_") and "ffmpeg_bin" not in p.parts
-              ]
-              if candidates:
-                  src = max(candidates, key=lambda p: p.stat().st_size)
-              else:
-                  raise FileNotFoundError("Cannot find audiosync_resolve.py in repository root!")
+          excluded = {"_standalone_entry.py", "build_exe.py", "_ci_build.py"}
+          candidates = [
+              p for p in Path(".").rglob("*.py")
+              if p.name not in excluded and not p.name.startswith("_") and "ffmpeg_bin" not in p.parts
+          ]
+          if not candidates:
+              raise FileNotFoundError("Cannot find any Python source file in repository!")
 
-          raw_code = src.read_text(encoding="utf-8-sig")
-          clean_lines = [ln for ln in raw_code.splitlines() if not ln.strip().startswith("```")]
-          code = "\n".join(clean_lines) + "\n"
-          ast.parse(code, filename=str(src))
+          valid_sources = []
+          errors = []
+          for p in candidates:
+              raw_code = p.read_text(encoding="utf-8-sig", errors="replace")
+              clean_lines = [ln for ln in raw_code.splitlines() if not ln.strip().startswith("```")]
+              cand_code = "\n".join(clean_lines) + "\n"
+              try:
+                  ast.parse(cand_code, filename=str(p))
+                  prio = (
+                      2 if "v5." in cand_code else (1 if "v4." in cand_code else 0),
+                      1 if p.name == "audiosync_resolve.py" else 0,
+                      p.stat().st_size,
+                  )
+                  valid_sources.append((prio, p, cand_code))
+              except SyntaxError as e:
+                  errors.append(f"{p}: line {e.lineno} - {e.msg}")
+
+          if not valid_sources:
+              raise SyntaxError("All .py files in repo have syntax errors:\n" + "\n".join(errors))
+
+          valid_sources.sort(key=lambda x: x[0], reverse=True)
+          _, chosen_src, code = valid_sources[0]
+          print(f"Selected valid source file: {chosen_src} ({len(code)} bytes)")
 
           entry = Path("_standalone_entry.py")
           entry.write_text(code, encoding="utf-8")
@@ -179,11 +194,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $tag = "v3.5.$env:GITHUB_RUN_NUMBER"
+          $tag = "v5.1.$env:GITHUB_RUN_NUMBER"
           if ([int]$env:GITHUB_RUN_ATTEMPT -gt 1) {
             $tag = "$tag-r$env:GITHUB_RUN_ATTEMPT"
           }
           gh release create $tag "dist/AudioSync_Resolve_Pro.exe" `
             --target $env:GITHUB_SHA `
-            --title "AudioSync Pro Pastel WebView ($tag) - Resolve & Premiere" `
-            --notes "Native Edge WebView2 HTML/CSS Pastel Bento UI + Python FFmpeg DSP Engine (1 Camera = 1 Track, Dual-NLE DaVinci Resolve + Premiere Pro)."
+            --title "AudioSync Pro v5.1 Turbo GCC-PHAT & ETA ($tag)" `
+            --notes "v5.1 Turbo GCC-PHAT 8kHz + Pre-Sync ETA & Live Countdown + Single-Pass FFmpeg + 1 Camera = 1 Track (DaVinci Resolve & Premiere Pro)."

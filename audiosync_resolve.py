@@ -7,6 +7,8 @@ import json
 import wave
 import shutil
 import socket
+import zlib
+import base64
 import hashlib
 import threading
 import webbrowser
@@ -31,7 +33,6 @@ try:
 except Exception:
     webview = None
     HAS_WEBVIEW = False
-
 
 # ==============================================================================
 # 1. CẤU HÌNH HỆ THỐNG & HẰNG SỐ DSP (v5.0 COARSE-TO-FINE + GCC-PHAT + ETA)
@@ -58,9 +59,7 @@ IGNORE_DIRS = {FP_CACHE_DIRNAME, "_DriftFixed_Audio", ".git", "__pycache__", "bu
 AUTO_GRAPH_MASTER = "__AUTO_GRAPH__"
 WIN_NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 
-
 def _resolve_bundled_bin(name: str) -> str:
-    """Tự động tìm ffmpeg/ffprobe trong bản đóng gói .exe, thư mục cạnh file, PATH hoặc WinGet."""
     exe = f"{name}.exe" if sys.platform == "win32" else name
     if hasattr(sys, "_MEIPASS"):
         p = Path(sys._MEIPASS) / exe
@@ -88,7 +87,6 @@ def _resolve_bundled_bin(name: str) -> str:
                 if hits:
                     return str(hits[0])
     return name
-
 
 FFMPEG_BIN = _resolve_bundled_bin("ffmpeg")
 FFPROBE_BIN = _resolve_bundled_bin("ffprobe")
@@ -155,7 +153,6 @@ ROLE_DEFS = {
     },
 }
 
-
 # ==============================================================================
 # 2. BỘ ƯỚC TÍNH THỜI GIAN SYNC & ĐẾM NGƯỢC ETA THEO THỜI GIAN THỰC
 # ==============================================================================
@@ -169,19 +166,12 @@ def format_eta_vn(seconds: float) -> str:
     secs = int(round(seconds % 60))
     return f"~{mins} phút {secs:02d} giây"
 
-
 def cache_key_for_file(path: Path, st_stat=None) -> str:
     st = st_stat or path.stat()
     sig = f"v5|{path.resolve()}|{st.st_size}|{st.st_mtime_ns}"
     return hashlib.sha1(sig.encode("utf-8")).hexdigest()[:20]
 
-
 def estimate_project_sync_time(tracks_files: dict, cache_root: Path, speed_factor: float = 1.0) -> dict:
-    """
-    Dự đoán thời gian Sync ngay khi nạp thư mục (trước khi bấm Sync):
-    - Phân tích số file đã có sẵn trong Cache (.npz), dung lượng WAV PCM đọc trực tiếp,
-      dung lượng Video MP4/MOV cần giải mã FFmpeg và số nhân CPU của máy.
-    """
     workers = min(12, max(2, os.cpu_count() or 4))
     total_files = 0
     cached_files = 0
@@ -243,7 +233,6 @@ def estimate_project_sync_time(tracks_files: dict, cache_root: Path, speed_facto
         "cpu_threads": workers,
     }
 
-
 # ==============================================================================
 # 3. GIẢI MÃ SINGLE-PASS (GỘP FFPROBE + FFMPEG) & VÂN TAY PHỔ KÉP 50Hz/500Hz
 # ==============================================================================
@@ -251,7 +240,6 @@ def strip_vn_accents(text: str) -> str:
     text = text.replace("đ", "d").replace("Đ", "D")
     nfkd = unicodedata.normalize("NFKD", text)
     return "".join(ch for ch in nfkd if not unicodedata.combining(ch))
-
 
 def auto_discover_tracks(root_dir: Path) -> dict:
     subdirs = sorted([d for d in root_dir.iterdir() if d.is_dir() and d.name not in IGNORE_DIRS and not d.name.startswith(".")])
@@ -277,7 +265,6 @@ def auto_discover_tracks(root_dir: Path) -> dict:
         group_name = f"Audio_{prefix}" if is_aud else f"Cam_{prefix}"
         tracks.setdefault(group_name, []).append(fp)
     return tracks
-
 
 def classify_device_folder(folder_name: str, has_video_files: bool) -> tuple:
     clean_ascii = strip_vn_accents(folder_name).lower()
@@ -315,7 +302,6 @@ def classify_device_folder(folder_name: str, has_video_files: bool) -> tuple:
         return "CAM_MAIN", cam_audio_state
     return "CAM_SUB", cam_audio_state
 
-
 def make_waveform_thumb(rms_env, in_sec: float = 0.0, out_sec: float = None, n_bins: int = 96) -> list:
     if rms_env is None or len(rms_env) == 0:
         return []
@@ -334,9 +320,7 @@ def make_waveform_thumb(rms_env, in_sec: float = 0.0, out_sec: float = None, n_b
         return [0.08] * len(vals)
     return [round(float(x), 3) for x in np.clip(vals / p98, 0.08, 1.0)]
 
-
 def _try_fast_native_wav_read(path: Path):
-    """Đọc trực tiếp PCM WAV 16/24/32-bit bằng NumPy (>400 MB/s), bỏ qua FFmpeg."""
     if path.suffix.lower() != ".wav":
         return None, None
     try:
@@ -392,9 +376,7 @@ def _try_fast_native_wav_read(path: Path):
     except Exception:
         return None, None
 
-
 def _parse_ffmpeg_stderr_metadata(stderr_text: str, path: Path, st_stat) -> dict:
-    """Bóc tách trực tiếp Duration, Resolution, FPS, Audio Channels từ header stderr của FFmpeg (tiết kiệm 1 lần gọi ffprobe)."""
     is_audio_ext = path.suffix.lower() in AUDIO_EXTS
     info = {
         "path": path, "mtime": st_stat.st_mtime, "size_bytes": st_stat.st_size,
@@ -442,9 +424,7 @@ def _parse_ffmpeg_stderr_metadata(stderr_text: str, path: Path, st_stat) -> dict
                     info["channels"] = max(1, int(m_ch.group(1)))
     return info
 
-
 def probe_media_fallback(path: Path, st_stat) -> dict:
-    """Chỉ gọi ffprobe dự phòng khi header stderr bị thiếu thông tin."""
     info = {
         "path": path, "mtime": st_stat.st_mtime, "size_bytes": st_stat.st_size,
         "duration": 0.0, "has_video": False, "has_audio": False,
@@ -493,13 +473,7 @@ def probe_media_fallback(path: Path, st_stat) -> dict:
         info["duration"] = fmt_dur
     return info
 
-
 def compute_dual_res_fingerprint(samples: np.ndarray):
-    """
-    Trích xuất đồng thời 2 tầng vân tay phổ 3 băng tần STFT (250-3875 Hz):
-      - fine_fp (500 Hz, 2ms/mẫu): Dùng để khóa chính xác sub-frame bằng GCC-PHAT.
-      - coarse_fp (50 Hz, 20ms/mẫu): Nhẹ gấp 10 lần, dùng để quét toàn cục siêu tốc.
-    """
     if samples is None or len(samples) < RAW_SR:
         return None, None, None
 
@@ -537,9 +511,7 @@ def compute_dual_res_fingerprint(samples: np.ndarray):
     broad_rms = np.mean(log_b, axis=0).astype(np.float32)
     return fine_fp, coarse_fp, broad_rms
 
-
 def decode_and_fingerprint_single_pass(path: Path, cache_root: Path):
-    """Giải mã Single-Pass (1 tiến trình FFmpeg lấy cả Metadata lẫn Audio 8kHz) + Lưu Cache .npz."""
     st_stat = path.stat()
     c_key = cache_key_for_file(path, st_stat)
     cache_file = cache_root / f"{c_key}.npz"
@@ -606,17 +578,10 @@ def decode_and_fingerprint_single_pass(path: Path, cache_root: Path):
 
     return meta, fine_fp, coarse_fp, rms, False
 
-
 # ==============================================================================
 # 4. ĐỘNG CƠ KHỚP PHỔ 2 TẦNG COARSE-TO-FINE + GCC-PHAT & CHRONOLOGY GRAPH SYNC
 # ==============================================================================
 class CoarseToFineGccPhatMatcher:
-    """
-    Thuật toán khớp âm thanh 2 tầng tốc độ cao:
-      - Tầng 1 (50 Hz float32 RFFT): Quét toàn bộ trục thời gian dài trong vài mili-giây để lọc Top-3 vị trí ứng viên.
-      - Tầng 2 (500 Hz Cửa sổ năng lượng cao 15s + Partial GCC-PHAT): Trích đúng đoạn 15 giây rõ tiếng nhất của clip
-        để tinh chỉnh độ lệch xuống dưới 1/8 frame với chi phí cố định O(1) (~0.2 ms).
-    """
     def __init__(self, ref_fine: np.ndarray, ref_coarse: np.ndarray, max_qry_coarse_len: int):
         self.ref_fine = ref_fine
         self.ref_coarse = ref_coarse
@@ -792,14 +757,7 @@ class CoarseToFineGccPhatMatcher:
         )
         return (best_res["offset_sec"] if is_synced else None), best_res["z_score"], best_res["ncc"]
 
-
 def solve_chronology_graph_sync(clips: list, z_threshold: float, progress_cb=None) -> int:
-    """
-    Đồng bộ Đồ thị đa chiều kết hợp Chronology Logic:
-    - Tự động lấy các file dài nhất làm Trụ cột RFFT 50Hz.
-    - Ước lượng độ lệch đồng hồ giữa hai máy quay (mtime_start) để kiểm chứng trình tự thời gian.
-    - Trả về tổng số phép đối chiếu cặp đã thực hiện.
-    """
     audio_indices = [i for i, c in enumerate(clips) if c["fine_fp"] is not None and c["coarse_fp"] is not None]
     if not audio_indices:
         for c in clips:
@@ -950,13 +908,7 @@ def solve_chronology_graph_sync(clips: list, z_threshold: float, progress_cb=Non
 
     return pair_evals
 
-
 def place_unsynced_chronologically(clips: list) -> int:
-    """
-    Tính năng học từ Syncaila 3.x:
-    Nội suy độ lệch đồng hồ thực tế của từng máy quay từ các clip đã khớp âm thanh,
-    sau đó đặt các clip B-Roll không tiếng / Slow-Motion (S&Q) vào đúng thời điểm diễn ra cảnh quay!
-    """
     synced_clips = [c for c in clips if c.get("synced")]
     if not synced_clips:
         return 0
@@ -988,13 +940,7 @@ def place_unsynced_chronologically(clips: list) -> int:
             placed += 1
     return placed
 
-
 def compact_timeline_empty_gaps(all_track_lanes: list, max_gap_frames: int) -> int:
-    """
-    Tính năng Remove Empty Gaps học từ KlikSync:
-    Thu gọn các khoảng trống không có bất kỳ máy nào ghi hình (dài hơn max_gap_frames)
-    trên toàn bộ Timeline mà vẫn bảo toàn tuyệt đối độ khớp từng frame giữa mọi góc máy.
-    """
     intervals = []
     for lane in all_track_lanes:
         for c in lane:
@@ -1004,7 +950,7 @@ def compact_timeline_empty_gaps(all_track_lanes: list, max_gap_frames: int) -> i
         return 0
 
     intervals.sort()
-    merged_ spans = [list(intervals[0])]
+    merged_spans = [list(intervals[0])]
     for s, e in intervals[1:]:
         if s <= merged_spans[-1][1]:
             merged_spans[-1][1] = max(merged_spans[-1][1], e)
@@ -1046,7 +992,6 @@ def compact_timeline_empty_gaps(all_track_lanes: list, max_gap_frames: int) -> i
 
     return gaps_closed
 
-
 # ==============================================================================
 # 5. GỘP "1 MÁY = 1 TRACK" & XUẤT FCP7 XML CHUẨN RESOLVE + PREMIERE PRO
 # ==============================================================================
@@ -1055,7 +1000,6 @@ def detect_best_fps_preset(fps_val: float) -> str:
         return "59.94"
     return min(FPS_PRESETS.keys(), key=lambda k: abs(fps_val - FPS_PRESETS[k][2]))
 
-
 def path_to_fcp_url(path: Path, target_nle: str = "resolve") -> str:
     uri = path.resolve().as_uri()
     if uri.startswith("file:///"):
@@ -1063,7 +1007,6 @@ def path_to_fcp_url(path: Path, target_nle: str = "resolve") -> str:
     if target_nle == "premiere":
         uri = re.sub(r"^file://localhost/([A-Za-z]):/", lambda m: f"file://localhost/{m.group(1)}%3a/", uri)
     return uri
-
 
 def allocate_non_overlapping_lanes(clips: list) -> list:
     sorted_clips = sorted(clips, key=lambda c: (c["start_frame"], c["end_frame"]))
@@ -1078,7 +1021,6 @@ def allocate_non_overlapping_lanes(clips: list) -> list:
         if not placed:
             lanes.append([clip])
     return lanes
-
 
 def merge_single_track_no_overlap(clips: list, exact_fps: float) -> tuple:
     if not clips:
@@ -1134,7 +1076,6 @@ def merge_single_track_no_overlap(clips: list, exact_fps: float) -> tuple:
                 trimmed_count += 1
                 merged.append(c)
     return merged, trimmed_count
-
 
 def build_fcp7_xml(output_xml: Path, seq_name: str, fps_key: str,
                    seq_width: int, seq_height: int,
@@ -1387,7 +1328,6 @@ def build_fcp7_xml(output_xml: Path, seq_name: str, fps_key: str,
     lines = pretty.splitlines()
     lines.insert(1, "<!DOCTYPE xmeml>")
     output_xml.write_text("\n".join(lines), encoding="utf-8")
-
 
 # ==============================================================================
 # 6. BACKEND QUẢN LÝ DỰ ÁN, ĐỒNG HỒ ETA THỰC TẾ & TỰ HIỆU CHỈNH TỐC ĐỘ PHẦN CỨNG
@@ -2116,826 +2056,338 @@ class AudioSyncBackend:
             with self.lock:
                 self.is_running = False
 
-
 BACKEND = AudioSyncBackend()
-
 
 # ==============================================================================
 # 7. GIAO DIỆN PASTEL BENTO v5.0 (ƯỚC TÍNH THỜI GIAN & ĐẾM NGƯỢC ETA TRỰC TIẾP)
 # ==============================================================================
-PASTEL_BENTO_HTML = r"""<!DOCTYPE html>
-<html lang="vi">
-<head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>AudioSync Pro v5.0 — Turbo GCC-PHAT & Sync Time Estimator</title>
-<style>
-  :root {
-    --bg: #F4F6FB; --card: #FFFFFF; --card-soft: #F8FAFC;
-    --border: #E2E8F0; --border-strong: #CBD5E1;
-    --text: #1E293B; --sub: #475569; --muted: #94A3B8;
-    --indigo: #4F46E5; --indigo-hover: #4338CA; --indigo-soft: #EEF2FF;
-    --mint: #10B981; --mint-soft: #DCFCE7; --mint-text: #065F46;
-    --shadow: 0 8px 24px -6px rgba(15, 23, 42, 0.06), 0 2px 6px -1px rgba(15, 23, 42, 0.03);
-  }
-  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
-  html, body {
-    height: 100%; background: var(--bg); color: var(--text);
-    font-family: "Segoe UI", Inter, -apple-system, sans-serif; font-size: 13px; overflow: hidden;
-  }
-  .app-shell { display: flex; flex-direction: column; height: 100vh; padding: 12px 16px 14px; gap: 10px; }
-  .topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-  .brand { display: flex; align-items: center; gap: 10px; }
-  .logo-pill {
-    width: 34px; height: 34px; border-radius: 11px;
-    background: linear-gradient(135deg, #4F46E5, #14B8A6);
-    display: flex; align-items: center; justify-content: center;
-    color: #fff; font-weight: 800; font-size: 16px; box-shadow: 0 4px 12px rgba(79, 70, 229, 0.25);
-  }
-  .brand h1 { font-size: 18px; font-weight: 800; letter-spacing: -0.3px; }
-  .tag-pill {
-    background: var(--indigo-soft); color: var(--indigo); border: 1px solid #C7D2FE;
-    font-size: 10.5px; font-weight: 700; padding: 3px 10px; border-radius: 999px;
-  }
-  .toast-pill {
-    background: var(--mint-soft); color: var(--mint-text); border: 1px solid #86EFAC;
-    font-size: 11px; font-weight: 700; padding: 3px 11px; border-radius: 999px; display: none;
-  }
-  .top-actions { display: flex; align-items: center; gap: 8px; }
-  .btn {
-    border: 1px solid var(--border); background: var(--card); color: var(--sub);
-    padding: 6px 12px; border-radius: 10px; font-size: 12px; font-weight: 600;
-    cursor: pointer; transition: all 0.14s ease; display: inline-flex; align-items: center; gap: 6px;
-  }
-  .btn:hover:not(:disabled) { background: #F1F5F9; border-color: var(--border-strong); color: var(--text); }
-  .btn:disabled { opacity: 0.48; cursor: not-allowed; }
-  .btn-mint { background: var(--mint-soft); color: var(--mint-text); border-color: #86EFAC; font-weight: 700; }
-  .btn-primary {
-    background: linear-gradient(135deg, #4F46E5, #6366F1); color: #fff; border: none; font-weight: 700;
-    box-shadow: 0 6px 16px rgba(79, 70, 229, 0.26);
-  }
-  .btn-primary:hover:not(:disabled) { background: linear-gradient(135deg, #4338CA, #4F46E5); color: #fff; }
 
-  .bento-top { display: grid; grid-template-columns: 1.05fr 1.05fr; gap: 10px; }
-  .bento-mid { display: grid; grid-template-columns: 1.45fr 0.88fr; gap: 10px; min-height: 175px; max-height: 198px; }
-  .card {
-    background: var(--card); border: 1px solid var(--border); border-radius: 16px;
-    padding: 11px 14px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 8px;
-  }
-  .card-hdr { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .card-title { font-size: 11.5px; font-weight: 800; letter-spacing: 0.3px; text-transform: uppercase; }
-  .card-hint { font-size: 11px; color: var(--indigo); font-weight: 700; }
-
-  .folder-box {
-    display: flex; align-items: center; gap: 8px; background: var(--card-soft);
-    border: 1.5px dashed var(--border-strong); border-radius: 12px; padding: 6px 8px 6px 11px;
-  }
-  .folder-input { flex: 1; border: none; background: transparent; color: var(--text); font-size: 12.5px; font-weight: 600; outline: none; user-select: text; }
-  .opt-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-  .opt-label { font-size: 11.5px; color: var(--sub); font-weight: 600; white-space: nowrap; }
-  select {
-    background: #F1F5F9; border: 1px solid var(--border); color: var(--text);
-    border-radius: 8px; padding: 4px 8px; font-size: 11.5px; font-weight: 600; outline: none; cursor: pointer;
-  }
-
-  .seg-group { display: flex; background: #F1F5F9; padding: 3px; border-radius: 10px; gap: 3px; }
-  .seg-btn {
-    flex: 1; border: none; background: transparent; color: var(--sub);
-    padding: 5px 8px; border-radius: 8px; font-size: 11.5px; font-weight: 700; cursor: pointer;
-  }
-  .seg-btn.active { background: var(--indigo); color: #fff; box-shadow: 0 2px 6px rgba(79, 70, 229, 0.25); }
-
-  .device-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 5px; padding-right: 3px; }
-  .device-empty { margin: auto; text-align: center; color: var(--muted); font-size: 12px; line-height: 1.55; }
-  .dev-row {
-    display: flex; align-items: center; gap: 8px; background: var(--card-soft);
-    border: 1px solid var(--border); border-radius: 11px; padding: 5px 9px;
-  }
-  .dev-bar { width: 6px; height: 24px; border-radius: 4px; flex-shrink: 0; }
-  .dev-name { font-weight: 700; font-size: 12px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .dev-count { font-size: 10.5px; font-weight: 700; color: var(--sub); background: #E2E8F0; padding: 2px 7px; border-radius: 99px; }
-  .role-chip { border: none; padding: 4px 9px; border-radius: 8px; font-size: 11px; font-weight: 700; cursor: pointer; }
-  .track-chip { font-family: Consolas, monospace; font-size: 11px; font-weight: 800; padding: 3px 8px; border-radius: 7px; min-width: 58px; text-align: center; }
-  .mini-seg { display: flex; background: #E2E8F0; padding: 2px; border-radius: 8px; gap: 2px; }
-  .mini-seg button { border: none; background: transparent; color: var(--sub); padding: 3px 7px; border-radius: 6px; font-size: 10.5px; font-weight: 700; cursor: pointer; }
-  .mini-seg button.on-clean { background: #10B981; color: #fff; }
-  .mini-seg button.on-mute  { background: #F59E0B; color: #fff; }
-  .mini-seg button.on-strip { background: #64748B; color: #fff; }
-
-  .kpi-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-  .kpi-box { border-radius: 11px; padding: 6px 10px; display: flex; flex-direction: column; gap: 1px; }
-  .kpi-lbl { font-size: 9.5px; font-weight: 800; letter-spacing: 0.2px; opacity: 0.85; }
-  .kpi-val { font-size: 14.5px; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .cta-wrap { margin-top: auto; display: flex; flex-direction: column; gap: 5px; }
-  .eta-row { display: flex; align-items: center; justify-content: space-between; font-size: 11px; font-weight: 700; color: var(--sub); }
-  .eta-badge { font-family: Consolas, monospace; color: var(--indigo); background: #EEF2FF; padding: 1px 7px; border-radius: 6px; }
-  .prog-track { height: 7px; background: #E2E8F0; border-radius: 99px; overflow: hidden; }
-  .prog-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #4F46E5, #14B8A6); transition: width 0.12s ease; }
-  .btn-cta { width: 100%; justify-content: center; padding: 9px 14px; font-size: 13px; border-radius: 11px; }
-
-  .timeline-card {
-    flex: 1; min-height: 0; background: var(--card); border: 1px solid var(--border);
-    border-radius: 18px; padding: 10px 14px; box-shadow: var(--shadow);
-    display: flex; flex-direction: column; gap: 7px;
-  }
-  .tl-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-  .switch-lbl { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 600; color: var(--sub); cursor: pointer; }
-  .canvas-wrap { flex: 1; min-height: 0; position: relative; background: #FAFBFD; border: 1px solid var(--border); border-radius: 13px; overflow: hidden; }
-  canvas#tlCanvas { width: 100%; height: 100%; display: block; cursor: grab; }
-  .inspector-bar {
-    background: #F1F5F9; border-radius: 10px; padding: 6px 12px; font-size: 11.5px; font-weight: 600; color: var(--sub);
-    display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  }
-
-  .modal-backdrop {
-    position: fixed; inset: 0; background: rgba(15, 23, 42, 0.35); backdrop-filter: blur(3px);
-    display: none; align-items: center; justify-content: center; z-index: 50;
-  }
-  .modal-box {
-    width: 780px; max-width: 92vw; height: 480px; background: #fff; border-radius: 18px;
-    border: 1px solid var(--border); box-shadow: 0 20px 50px rgba(15, 23, 42, 0.18);
-    display: flex; flex-direction: column; padding: 14px 16px; gap: 10px;
-  }
-  .log-pre {
-    flex: 1; background: #F8FAFC; border: 1px solid var(--border); border-radius: 12px;
-    padding: 10px 12px; font-family: Consolas, monospace; font-size: 11.5px; overflow-y: auto; white-space: pre-wrap; user-select: text;
-  }
-</style>
-</head>
-<body>
-<div class="app-shell">
-  <!-- TOP HEADER -->
-  <div class="topbar">
-    <div class="brand">
-      <div class="logo-pill">⚡</div>
-      <h1>AudioSync Pro v5</h1>
-      <span class="tag-pill">50Hz→500Hz GCC-PHAT • CHRONOLOGY • ETA ENGINE</span>
-      <span id="toastPill" class="toast-pill"></span>
-    </div>
-    <div class="top-actions">
-      <button id="btnOpenDir" class="btn btn-mint" disabled onclick="openExportDir()">📂 Mở thư mục chứa XML</button>
-      <button class="btn" onclick="toggleLogModal(true)">📋 Nhật ký kỹ thuật</button>
-    </div>
-  </div>
-
-  <!-- ROW 1: CARD 1 & CARD 2 -->
-  <div class="bento-top">
-    <div class="card">
-      <div class="card-hdr">
-        <span class="card-title">1. Thư mục buổi quay & Dự báo thời gian Sync</span>
-        <span id="estHeaderBadge" class="card-hint">⏱ Chọn thư mục để tính thời gian Sync</span>
-      </div>
-      <div class="folder-box">
-        <span>📁</span>
-        <input id="pathInput" class="folder-input" type="text" placeholder="Dán đường dẫn thư mục quay vào đây (Enter) hoặc bấm Chọn thư mục..." onkeydown="if(event.key==='Enter') loadFromInput()" />
-        <button class="btn btn-primary" style="padding:5px 12px;" onclick="browseFolder()">Chọn thư mục...</button>
-      </div>
-      <div class="opt-row">
-        <span class="opt-label">Chế độ mốc Sync:</span>
-        <select id="masterSelect" style="min-width:230px;background:#EEF2FF;color:#4338CA;border-color:#C7D2FE;" onchange="onMasterChange()">
-          <option value="__AUTO_GRAPH__">✨ Tự động Graph Sync + Chronology</option>
-        </select>
-        <span class="opt-label" style="margin-left:6px;">FPS:</span>
-        <select id="fpsSelect" onchange="pushSettings()">
-          <option value="Auto">Auto</option>
-          <option value="23.976">23.976</option>
-          <option value="24">24</option>
-          <option value="25">25</option>
-          <option value="29.97">29.97</option>
-          <option value="30">30</option>
-          <option value="50">50</option>
-          <option value="59.94">59.94</option>
-          <option value="60">60</option>
-        </select>
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="card-hdr">
-        <span class="card-title">2. Phần mềm dựng & Tối ưu Timeline hiện đại</span>
-        <span class="card-hint">Đã gỡ Clock Drift • Chạy nguyên bản 100%</span>
-      </div>
-      <div class="seg-group" id="nleGroup">
-        <button class="seg-btn active" data-val="both" onclick="setNle('both')">Cả Resolve + Premiere</button>
-        <button class="seg-btn" data-val="resolve" onclick="setNle('resolve')">DaVinci Resolve</button>
-        <button class="seg-btn" data-val="premiere" onclick="setNle('premiere')">Adobe Premiere Pro</button>
-      </div>
-      <div class="opt-row" style="justify-content:space-between;">
-        <div style="display:flex;align-items:center;gap:6px;">
-          <span class="opt-label" style="color:var(--indigo);font-weight:800;">Bố cục Track:</span>
-          <select id="layoutSelect" style="background:#EEF2FF;color:#4338CA;border-color:#C7D2FE;" onchange="pushSettings(true)">
-            <option value="single_track">✨ 1 Máy = 1 Track Gọn (Tự cắt khít mép)</option>
-            <option value="multi_lane">Tách Track phụ khi đè thời gian</option>
-          </select>
-        </div>
-        <div style="display:flex;align-items:center;gap:6px;">
-          <span class="opt-label">Độ nhạy Z:</span>
-          <input id="zSlider" type="range" min="5" max="14" step="0.5" value="7.5" style="width:70px;accent-color:var(--indigo);" oninput="document.getElementById('zVal').innerText=parseFloat(this.value).toFixed(1);pushSettings();" />
-          <span id="zVal" style="font-family:Consolas,monospace;font-weight:800;color:var(--indigo);width:26px;">7.5</span>
-        </div>
-      </div>
-      <div class="opt-row" style="justify-content:space-between;">
-        <div style="display:flex;align-items:center;gap:6px;">
-          <span class="opt-label">B-Roll không tiếng:</span>
-          <select id="brollSelect" onchange="pushSettings()">
-            <option value="chrono_time">Xếp đúng giờ quay (Kiểu Syncaila 3)</option>
-            <option value="tail">Gom gọn về cuối Track</option>
-          </select>
-        </div>
-        <div style="display:flex;align-items:center;gap:8px;">
-          <label class="switch-lbl" title="Thu gọn các khoảng trống không có máy nào quay (>10s) học từ KlikSync">
-            <input id="chkRemoveGaps" type="checkbox" style="accent-color:var(--indigo);" onchange="pushSettings()" />
-            Đóng khoảng trống
-          </label>
-          <select id="scratchSelect" onchange="pushSettings(true)">
-            <option value="mute_and_disable">Mute + Disable Nháp</option>
-            <option value="mute_track_only">Chỉ Mute Track</option>
-            <option value="strip_scratch">Bỏ hẳn Tiếng Nháp</option>
-          </select>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- ROW 2: CARD 3 (DEVICES) & CARD 4 (KPI + ETA + RUN) -->
-  <div class="bento-mid">
-    <div class="card" style="min-height:0;">
-      <div class="card-hdr">
-        <span class="card-title">3. Danh sách Track thiết bị thật</span>
-        <span id="cacheInfoHint" style="font-size:11px;color:var(--muted);font-weight:600;">Bấm nhãn màu đổi Vai trò • Gạt Giữ / Mute / Bỏ tiếng</span>
-      </div>
-      <div id="deviceList" class="device-list">
-        <div class="device-empty">
-          Chưa chọn thư mục quay.<br/>
-          Chọn thư mục để xem <b>⏱ Thời gian Sync ước tính</b> hoặc bấm thẳng nút <b>⚡ PHÂN TÍCH & XUẤT XML</b> bên phải!
-        </div>
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="kpi-grid">
-        <div class="kpi-box" style="background:#DCFCE7;color:#065F46;">
-          <span class="kpi-lbl">CLIP ĐÃ ĐỒNG BỘ</span>
-          <span id="kpiSynced" class="kpi-val">— / —</span>
-        </div>
-        <div class="kpi-box" style="background:#DBEAFE;color:#1E40AF;">
-          <span class="kpi-lbl">TỔNG TRACK GỌN</span>
-          <span id="kpiTracks" class="kpi-val">0V • 0A</span>
-        </div>
-        <div class="kpi-box" style="background:#FFEDD5;color:#9A3412;">
-          <span class="kpi-lbl">CẮT KHÍT MÉP (1 TRACK)</span>
-          <span id="kpiTrimmed" class="kpi-val">0 điểm</span>
-        </div>
-        <div class="kpi-box" style="background:#F3E8FF;color:#6B21A8;">
-          <span id="kpiTimeLbl" class="kpi-lbl">ƯỚC TÍNH THỜI GIAN</span>
-          <span id="kpiTimeVal" class="kpi-val">— giây</span>
-        </div>
-      </div>
-
-      <div class="cta-wrap">
-        <div class="eta-row">
-          <span id="statusText" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:68%;">Sẵn sàng phân tích sóng âm thật</span>
-          <span id="liveEtaBadge" class="eta-badge">ETA: --</span>
-        </div>
-        <div class="prog-track"><div id="progFill" class="prog-fill"></div></div>
-        <button id="btnRunSync" class="btn btn-primary btn-cta" onclick="runRealSync()">⚡ PHÂN TÍCH SÓNG ÂM & XUẤT XML NGAY</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- ROW 3: PASTEL TIMELINE -->
-  <div class="timeline-card">
-    <div class="card-hdr">
-      <div style="display:flex;align-items:center;gap:10px;">
-        <span class="card-title">4. Sơ đồ Timeline đã đồng bộ (Xanh: Khớp sóng âm • Tím: Xếp theo giờ quay)</span>
-        <span id="tlBadge" class="tag-pill" style="background:#E2E8F0;color:#475569;border-color:#CBD5E1;">SẴN SÀNG</span>
-      </div>
-      <div class="tl-controls">
-        <button id="btnReplay" class="btn" style="padding:4px 10px;background:#EEF2FF;color:#4F46E5;border-color:#C7D2FE;font-weight:700;" disabled onclick="startQuickSlideAnimation()">▶ Xem chuyển động khớp (0.8s)</button>
-        <label class="switch-lbl">
-          <input id="chkHideScratch" type="checkbox" style="accent-color:var(--indigo);" onchange="drawTimeline()" />
-          Ẩn Tiếng Nháp
-        </label>
-        <div style="display:flex;align-items:center;gap:5px;">
-          <span class="opt-label">Zoom:</span>
-          <input id="zoomRange" type="range" min="1" max="10" step="0.1" value="1" style="width:92px;accent-color:var(--indigo);" oninput="setZoom(parseFloat(this.value))" />
-          <span id="zoomLbl" style="font-family:Consolas,monospace;font-weight:800;color:var(--indigo);width:36px;">1.0x</span>
-        </div>
-      </div>
-    </div>
-
-    <div class="canvas-wrap" id="canvasWrap">
-      <canvas id="tlCanvas"></canvas>
-    </div>
-
-    <div class="inspector-bar">
-      <span id="inspectorText">💡 Chọn thư mục quay để phần mềm tính trước thời gian Sync và xuất file _Resolve.xml & _Premiere.xml.</span>
-      <span style="font-size:11px;color:var(--muted);white-space:nowrap;">Ctrl + Lăn chuột: Thu phóng • Kéo chuột: Trượt ngang</span>
-    </div>
-  </div>
-</div>
-
-<!-- LOG MODAL -->
-<div id="logModal" class="modal-backdrop" onclick="if(event.target===this) toggleLogModal(false)">
-  <div class="modal-box">
-    <div class="card-hdr">
-      <span class="card-title">Nhật ký kỹ thuật Coarse-to-Fine GCC-PHAT, Chronology & Thời gian Sync</span>
-      <button class="btn" onclick="toggleLogModal(false)">Đóng ✕</button>
-    </div>
-    <pre id="logPre" class="log-pre">Chưa có nhật ký phân tích.</pre>
-  </div>
-</div>
-
-<script>
-const HEADER_W = 192, RULER_H = 26, ROW_H = 40, ROW_GAP = 6;
-let appState = { nle: 'both', hasProject: false };
-let tlMode = 'empty', vTracks = [], aTracks = [], totalSec = 100.0, unsyncedSec = null;
-let zoom = 1.0, panPx = 0.0, scrollY = 0.0, contentH = 240, hoverX = null, selectedClip = null, hitBoxes = [];
-let animReq = null, isAnimating = false, animStartMs = 0, pollTimer = null;
-
-const canvas = document.getElementById('tlCanvas');
-const ctx = canvas.getContext('2d');
-
-function formatTC(sec) {
-  sec = Math.max(0, Number(sec) || 0);
-  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = (sec % 60).toFixed(1).padStart(4, '0');
-  return h > 0 ? `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}:${s}` : `${String(m).padStart(2,'0')}:${s}`;
-}
-
-function roundRect(ctx, x, y, w, h, r) {
-  const rad = Math.min(r, w / 2, h / 2);
-  ctx.beginPath();
-  ctx.moveTo(x + rad, y);
-  ctx.arcTo(x + w, y, x + w, y + h, rad);
-  ctx.arcTo(x + w, y + h, x, y + h, rad);
-  ctx.arcTo(x, y + h, x, y, rad);
-  ctx.arcTo(x, y, x + w, y, rad);
-  ctx.closePath();
-}
-
-async function apiCall(path, body = null) {
-  const opts = body ? { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body) } : { method: 'GET' };
-  const res = await fetch(path, opts);
-  return await res.json();
-}
-
-async function initApp() {
-  try {
-    const st = await apiCall('/api/init');
-    if (st && st.settings) applySettingsToInputs(st.settings);
-    if (st && st.state && st.state.project_dir) renderProjectState(st.state);
-  } catch (e) {}
-  drawTimeline();
-}
-
-function applySettingsToInputs(s) {
-  appState.nle = s.nle || 'both';
-  document.querySelectorAll('#nleGroup .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.val === appState.nle));
-  document.getElementById('fpsSelect').value = s.fps || 'Auto';
-  document.getElementById('layoutSelect').value = s.track_layout || 'single_track';
-  document.getElementById('brollSelect').value = s.broll_mode || 'chrono_time';
-  document.getElementById('chkRemoveGaps').checked = Boolean(s.remove_gaps);
-  document.getElementById('scratchSelect').value = s.scratch_mode || 'mute_and_disable';
-  document.getElementById('zSlider').value = s.z_thresh || 7.5;
-  document.getElementById('zVal').innerText = Number(s.z_thresh || 7.5).toFixed(1);
-}
-
-function setNle(val) {
-  appState.nle = val;
-  document.querySelectorAll('#nleGroup .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.val === val));
-  pushSettings();
-}
-
-async function pushSettings(refreshPreview = false) {
-  const payload = {
-    nle: appState.nle,
-    fps: document.getElementById('fpsSelect').value,
-    track_layout: document.getElementById('layoutSelect').value,
-    broll_mode: document.getElementById('brollSelect').value,
-    remove_gaps: document.getElementById('chkRemoveGaps').checked,
-    scratch_mode: document.getElementById('scratchSelect').value,
-    z_thresh: parseFloat(document.getElementById('zSlider').value)
-  };
-  const resp = await apiCall('/api/settings', payload);
-  if (refreshPreview && resp.state) renderProjectState(resp.state);
-}
-
-async function browseFolder() {
-  const resp = await apiCall('/api/browse', {});
-  if (resp.cancelled) return false;
-  if (!resp.ok) { alert(resp.error || 'Không thể mở thư mục.'); return false; }
-  renderProjectState(resp.state);
-  return true;
-}
-
-async function loadFromInput() {
-  const p = document.getElementById('pathInput').value.trim();
-  if (!p) return false;
-  const resp = await apiCall('/api/load_path', { path: p });
-  if (!resp.ok) { alert(resp.error); return false; }
-  renderProjectState(resp.state);
-  return true;
-}
-
-async function onMasterChange() {
-  const m = document.getElementById('masterSelect').value;
-  const resp = await apiCall('/api/update_device', { master_folder: m });
-  if (resp.ok) renderProjectState(resp.state);
-}
-
-async function cycleDeviceRole(folder) {
-  const resp = await apiCall('/api/update_device', { folder, action: 'cycle_role' });
-  if (resp.ok) renderProjectState(resp.state);
-}
-
-async function setDeviceAudio(folder, audio_state) {
-  const resp = await apiCall('/api/update_device', { folder, action: 'set_audio', audio_state });
-  if (resp.ok) renderProjectState(resp.state);
-}
-
-function renderProjectState(st) {
-  appState.hasProject = Boolean(st.project_dir);
-  document.getElementById('pathInput').value = st.project_dir || '';
-  document.getElementById('btnOpenDir').disabled = !st.can_open_export;
-
-  const est = st.estimate;
-  if (est) {
-    document.getElementById('estHeaderBadge').innerText =
-      `⏱ Ước tính: ${est.estimated_label} (${est.cpu_threads} luồng CPU)`;
-    document.getElementById('kpiTimeLbl').innerText = 'ƯỚC TÍNH THỜI GIAN';
-    document.getElementById('kpiTimeVal').innerText = est.estimated_label;
-    document.getElementById('liveEtaBadge').innerText = `Dự kiến: ${est.estimated_label}`;
-    document.getElementById('cacheInfoHint').innerText =
-      `Cache sẵn có: ${est.cached_files}/${est.total_files} file • Dữ liệu giải mã mới: ${est.uncached_mb} MB`;
-  }
-
-  const sel = document.getElementById('masterSelect');
-  sel.innerHTML = '';
-  const autoOpt = document.createElement('option');
-  autoOpt.value = '__AUTO_GRAPH__';
-  autoOpt.innerText = '✨ Tự động Graph Sync + Chronology';
-  if (st.master_folder === '__AUTO_GRAPH__') autoOpt.selected = true;
-  sel.appendChild(autoOpt);
-
-  st.folder_list.forEach(fn => {
-    const opt = document.createElement('option');
-    opt.value = fn; opt.innerText = `📌 Khóa theo Master: ${fn}`;
-    if (fn === st.master_folder) opt.selected = true;
-    sel.appendChild(opt);
-  });
-
-  renderDeviceRows(st.devices);
-  document.getElementById('kpiSynced').innerText = `— / ${st.total_clips}`;
-  document.getElementById('kpiTracks').innerText = `${st.v_count}V • ${st.a_count}A`;
-  document.getElementById('kpiTrimmed').innerText = '0 điểm';
-  document.getElementById('toastPill').style.display = 'none';
-  document.getElementById('statusText').innerText =
-    `Đã nạp '${st.project_name}' (${st.total_clips} file) — Bấm PHÂN TÍCH & XUẤT XML NGAY`;
-
-  buildPreviewTracksFromDevices(st.devices);
-}
-
-function renderDeviceRows(devices) {
-  const box = document.getElementById('deviceList');
-  if (!devices || !devices.length) {
-    box.innerHTML = '<div class="device-empty">Chưa chọn thư mục quay.</div>';
-    return;
-  }
-  box.innerHTML = '';
-  devices.forEach(d => {
-    const row = document.createElement('div');
-    row.className = 'dev-row';
-    const star = d.is_master ? '★ ' : '';
-    const opts = d.has_video ? [['clean','Giữ tiếng'],['mute','Mute nháp'],['strip','Bỏ tiếng']] : [['clean','Giữ tiếng'],['mute','Mute nháp']];
-    const segHtml = opts.map(([k, lbl]) => {
-      const cls = d.audio_state === k ? `on-${k}` : '';
-      return `<button class="${cls}" onclick="setDeviceAudio('${d.folder.replace(/'/g,"\\'")}', '${k}')">${lbl}</button>`;
-    }).join('');
-
-    row.innerHTML = `
-      <div class="dev-bar" style="background:${d.stroke}"></div>
-      <div class="dev-name" style="color:${d.is_master ? '#4F46E5' : '#1E293B'}">${star}${d.folder}</div>
-      <span class="dev-count">${d.count} file</span>
-      <button class="role-chip" style="background:${d.fill};color:${d.text};" onclick="cycleDeviceRole('${d.folder.replace(/'/g,"\\'")}')">${d.role_label}</button>
-      <span class="track-chip" style="background:${d.fill};color:${d.text};">${d.track_badge}</span>
-      <div class="mini-seg">${segHtml}</div>
-    `;
-    box.appendChild(row);
-  });
-}
-
-function buildPreviewTracksFromDevices(devices) {
-  stopAnim();
-  tlMode = 'preview'; totalSec = 100.0; unsyncedSec = null; vTracks = []; aTracks = [];
-  const scratchMode = document.getElementById('scratchSelect').value;
-
-  devices.filter(d => d.has_video).forEach((d, i) => {
-    const n = Math.min(6, Math.max(1, d.count)), span = 88 / n, clips = [];
-    for (let b = 0; b < n; b++) {
-      const s = 4 + b * span, e = s + span * 0.86;
-      clips.push({ uid: i*10+b, name: `${d.folder} (${d.count} clip)`, folder: d.folder, track_code: `V${i+1}`, pre_s: s, pre_e: e, target_s: s, target_e: e, cur_s: s, cur_e: e, wf: [] });
-    }
-    vTracks.push({ code: `V${i+1}`, folder: d.folder, role_short: d.role_short, stroke: d.stroke, fill: d.fill, wave: d.wave, text: d.text, badge: d.badge, is_muted: false, clips });
-  });
-
-  devices.filter(d => d.audio_state !== 'strip' && !(d.audio_state === 'mute' && scratchMode === 'strip_scratch')).forEach((d, i) => {
-    const n = d.role === 'MIXER' ? 1 : Math.min(6, Math.max(1, d.count)), span = 90 / n, clips = [];
-    for (let b = 0; b < n; b++) {
-      const s = 3 + b * span, e = s + span * (n===1 ? 0.96 : 0.86);
-      clips.push({ uid: 100+i*10+b, name: `${d.folder} (${d.count} file)`, folder: d.folder, track_code: `A${i+1}`, pre_s: s, pre_e: e, target_s: s, target_e: e, cur_s: s, cur_e: e, wf: [] });
-    }
-    aTracks.push({ code: `A${i+1}`, folder: d.folder, role_short: d.role_short, stroke: d.stroke, fill: d.fill, wave: d.wave, text: d.text, badge: d.badge, is_muted: d.audio_state === 'mute', clips });
-  });
-
-  setBadge('ĐÃ TÍNH XONG THỜI GIAN DỰ KIẾN — SẴN SÀNG SYNC', '#EEF2FF', '#4F46E5');
-  document.getElementById('btnReplay').disabled = true;
-  drawTimeline();
-}
-
-async function runRealSync() {
-  const typedPath = document.getElementById('pathInput').value.trim();
-  if (!appState.hasProject) {
-    const ok = typedPath ? await loadFromInput() : await browseFolder();
-    if (!ok) return;
-  }
-
-  const resp = await apiCall('/api/start_sync', {});
-  if (resp.need_folder) {
-    const ok = await browseFolder();
-    if (!ok) return;
-    return runRealSync();
-  }
-  if (!resp.ok) { alert(resp.error); return; }
-
-  document.getElementById('btnRunSync').disabled = true;
-  document.getElementById('btnRunSync').innerText = '⏳ ĐANG CHẠY COARSE-TO-FINE GCC-PHAT...';
-  document.getElementById('kpiTimeLbl').innerText = 'ĐANG CHẠY / CÒN LẠI';
-  setBadge('ĐANG ĐỒNG BỘ SÓNG ÂM ĐA LUỒNG...', '#FEF3C7', '#B45309');
-
-  if (pollTimer) clearInterval(pollTimer);
-  pollTimer = setInterval(pollSyncStatus, 110);
-}
-
-async function pollSyncStatus() {
-  try {
-    const st = await apiCall('/api/status');
-    document.getElementById('progFill').style.width = `${Math.round((st.progress || 0) * 100)}%`;
-    document.getElementById('statusText').innerText = st.status_text || '';
-
-    if (st.is_running) {
-      const etaTxt = st.eta_sec < 1.0 ? '< 1s' : `~${st.eta_sec.toFixed(1)}s`;
-      const spdTxt = st.speed_mb_s > 0 ? ` • ${st.speed_mb_s.toFixed(0)} MB/s` : '';
-      document.getElementById('liveEtaBadge').innerText = `Đã chạy: ${st.elapsed_sec.toFixed(1)}s | Còn: ${etaTxt}${spdTxt}`;
-      document.getElementById('kpiTimeVal').innerText = `Còn ${etaTxt}`;
-    }
-
-    if (st.logs && st.logs.length) document.getElementById('logPre').innerText = st.logs.join('\n');
-
-    if (!st.is_running) {
-      clearInterval(pollTimer);
-      pollTimer = null;
-      document.getElementById('btnRunSync').disabled = false;
-      document.getElementById('btnRunSync').innerText = '⚡ PHÂN TÍCH SÓNG ÂM & XUẤT XML NGAY';
-      if (st.result) applySyncResultInstant(st.result);
-    }
-  } catch (e) {}
-}
-
-function applySyncResultInstant(r) {
-  document.getElementById('kpiSynced').innerText = `${r.synced_count} / ${r.total_count}`;
-  document.getElementById('kpiTracks').innerText = `${r.v_tracks.length}V • ${r.a_tracks.length}A`;
-  document.getElementById('kpiTrimmed').innerText = `${r.trimmed_count} điểm`;
-  document.getElementById('kpiTimeLbl').innerText = 'THỜI GIAN THỰC TẾ';
-  document.getElementById('kpiTimeVal').innerText = `${r.actual_time_sec.toFixed(2)} giây`;
-  document.getElementById('liveEtaBadge').innerText = `Xong trong ${r.actual_time_sec.toFixed(2)}s (Dự kiến: ${r.estimated_time_sec.toFixed(1)}s)`;
-  document.getElementById('btnOpenDir').disabled = false;
-
-  const toast = document.getElementById('toastPill');
-  toast.innerText = `✓ Hoàn tất ${r.actual_time_sec.toFixed(2)}s • Đã xuất ${r.exported_files.join(' & ')}`;
-  toast.style.display = 'inline-block';
-
-  vTracks = r.v_tracks; aTracks = r.a_tracks; totalSec = r.total_sec; unsyncedSec = r.unsynced_sec;
-  tlMode = 'synced';
-  document.getElementById('btnReplay').disabled = false;
-
-  snapAllClips();
-  const chronoNote = r.chrono_count > 0 ? ` (${r.audio_synced_count} khớp âm + ${r.chrono_count} xếp theo giờ quay)` : '';
-  setBadge(`✓ ĐÃ ĐỒNG BỘ ${r.synced_count}/${r.total_count} CLIP TRONG ${r.actual_time_sec.toFixed(2)}s`, '#DCFCE7', '#065F46');
-  document.getElementById('inspectorText').innerText =
-    `✅ Hoàn tất${chronoNote}! Đã xuất ${r.exported_files.join(' & ')} ngay trong thư mục gốc.`;
-  drawTimeline();
-}
-
-async function openExportDir() { await apiCall('/api/open_export_dir', {}); }
-
-async function toggleLogModal(show) {
-  const m = document.getElementById('logModal');
-  if (show) {
-    try {
-      const st = await apiCall('/api/status');
-      if (st.logs && st.logs.length) document.getElementById('logPre').innerText = st.logs.join('\n');
-    } catch (e) {}
-    m.style.display = 'flex';
-  } else m.style.display = 'none';
-}
-
-function setBadge(text, bg, color) {
-  const b = document.getElementById('tlBadge');
-  b.innerText = text; b.style.background = bg; b.style.color = color; b.style.borderColor = color + '44';
-}
-
-function stopAnim() { if (animReq) cancelAnimationFrame(animReq); animReq = null; isAnimating = false; }
-
-function snapAllClips() {
-  [...vTracks, ...aTracks].forEach(tr => tr.clips.forEach(c => {
-    c.cur_s = c.target_s; c.cur_e = c.target_e; c.state = 'locked';
-  }));
-}
-
-function startQuickSlideAnimation() {
-  if (tlMode !== 'synced') return;
-  stopAnim();
-  [...vTracks, ...aTracks].forEach(tr => tr.clips.forEach(c => {
-    if (c.is_master) { c.cur_s = c.target_s; c.cur_e = c.target_e; c.state = 'locked'; }
-    else { c.cur_s = c.pre_s; c.cur_e = c.pre_e; c.state = 'sliding'; }
-  }));
-  animStartMs = performance.now(); isAnimating = true;
-  animReq = requestAnimationFrame(tickQuickAnim);
-}
-
-function tickQuickAnim(now) {
-  const u = Math.min(1, (now - animStartMs) / 760), ease = 1 - Math.pow(1 - u, 3);
-  [...vTracks, ...aTracks].forEach(tr => tr.clips.forEach(c => {
-    if (c.is_master) return;
-    const len = c.target_e - c.target_s;
-    c.cur_s = c.pre_s + (c.target_s - c.pre_s) * ease;
-    c.cur_e = c.cur_s + len;
-    c.state = u < 1 ? 'sliding' : 'locked';
-  }));
-  drawTimeline();
-  if (u < 1) animReq = requestAnimationFrame(tickQuickAnim);
-  else { isAnimating = false; snapAllClips(); drawTimeline(); }
-}
-
-function setZoom(val) {
-  zoom = Math.max(1.0, Math.min(10.0, val));
-  document.getElementById('zoomRange').value = zoom;
-  document.getElementById('zoomLbl').innerText = zoom.toFixed(1) + 'x';
-  clampPan(); drawTimeline();
-}
-
-function clampPan() {
-  const rect = canvas.getBoundingClientRect();
-  const availW = Math.max(120, rect.width - HEADER_W - 16);
-  panPx = Math.max(0, Math.min(panPx, Math.max(0, availW * zoom - availW)));
-  scrollY = Math.max(0, Math.min(scrollY, Math.max(0, contentH - rect.height)));
-}
-
-function drawTimeline() {
-  const wrap = document.getElementById('canvasWrap'), rect = wrap.getBoundingClientRect();
-  const dpr = window.devicePixelRatio || 1, W = Math.max(300, rect.width), H = Math.max(160, rect.height);
-  if (canvas.width !== Math.floor(W * dpr) || canvas.height !== Math.floor(H * dpr)) {
-    canvas.width = Math.floor(W * dpr); canvas.height = Math.floor(H * dpr);
-  }
-  ctx.save(); ctx.scale(dpr, dpr); ctx.clearRect(0, 0, W, H); hitBoxes = [];
-
-  if (tlMode === 'empty') {
-    ctx.fillStyle = '#475569'; ctx.font = '700 13.5px "Segoe UI", sans-serif'; ctx.textAlign = 'center';
-    ctx.fillText('CHỌN THƯ MỤC ĐỂ XEM THỜI GIAN SYNC ƯỚC TÍNH & ĐỒNG BỘ', W / 2, H / 2 - 8);
-    ctx.fillStyle = '#94A3B8'; ctx.font = '600 12px "Segoe UI", sans-serif';
-    ctx.fillText('Hỗ trợ cả thư mục chia sẵn từng máy lẫn thư mục phẳng chứa chung tất cả file MP4 / MOV / WAV', W / 2, H / 2 + 15);
-    ctx.restore(); return;
-  }
-
-  const hideScratch = document.getElementById('chkHideScratch').checked;
-  const visV = [...vTracks].reverse(), visA = aTracks.filter(t => !(hideScratch && t.is_muted));
-  const topPad = 8;
-  contentH = topPad + visV.length * (ROW_H + ROW_GAP) + RULER_H + 8 + visA.length * (ROW_H + ROW_GAP) + 10;
-  clampPan();
-
-  ctx.save(); ctx.translate(0, -scrollY);
-  const availW = Math.max(120, W - HEADER_W - 16), virtualW = availW * zoom;
-  const secToX = (s) => HEADER_W + (s / Math.max(0.01, totalSec)) * virtualW - panPx;
-
-  if (tlMode === 'synced' && unsyncedSec !== null) {
-    const ux = Math.max(HEADER_W, secToX(unsyncedSec));
-    if (ux < W) {
-      ctx.fillStyle = '#FDF2F8'; ctx.fillRect(ux, 0, W - ux, Math.max(H, contentH));
-      ctx.strokeStyle = '#F472B6'; ctx.setLineDash([4, 3]);
-      ctx.beginPath(); ctx.moveTo(ux, 0); ctx.lineTo(ux, Math.max(H, contentH)); ctx.stroke(); ctx.setLineDash([]);
-    }
-  }
-
-  const rawStep = totalSec / Math.max(4, (availW / 105) * zoom);
-  const niceSteps = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800];
-  const tickStep = niceSteps.find(s => s >= rawStep) || 1800, ticks = [];
-  for (let t = 0; t <= totalSec + 1e-4; t += tickStep) {
-    const tx = secToX(t);
-    if (tx >= HEADER_W + 2 && tx <= W - 6) {
-      ticks.push([tx, t]);
-      ctx.strokeStyle = '#EEF2F7'; ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.moveTo(tx, 0); ctx.lineTo(tx, Math.max(H, contentH)); ctx.stroke();
-    }
-  }
-
-  let y = topPad;
-  visV.forEach(tr => { drawTrackLane(tr, y, W, secToX, true); y += ROW_H + ROW_GAP; });
-
-  const ry1 = y + 1;
-  ctx.fillStyle = '#F1F5F9'; ctx.fillRect(HEADER_W, ry1, W - HEADER_W, RULER_H);
-  ctx.strokeStyle = '#E2E8F0'; ctx.strokeRect(HEADER_W, ry1, W - HEADER_W, RULER_H);
-  ticks.forEach(([tx, tv]) => {
-    ctx.strokeStyle = '#94A3B8';
-    ctx.beginPath(); ctx.moveTo(tx, ry1); ctx.lineTo(tx, ry1 + 5); ctx.moveTo(tx, ry1 + RULER_H - 5); ctx.lineTo(tx, ry1 + RULER_H); ctx.stroke();
-    if (tlMode === 'synced') {
-      ctx.fillStyle = '#64748B'; ctx.font = '600 10px Consolas, monospace'; ctx.textAlign = 'left';
-      ctx.fillText(formatTC(tv), tx + 4, ry1 + 16);
-    }
-  });
-
-  y = ry1 + RULER_H + 6;
-  visA.forEach(tr => { drawTrackLane(tr, y, W, secToX, false); y += ROW_H + ROW_GAP; });
-  drawLeftHeaders(visV, visA, topPad, ry1, Math.max(H, contentH));
-  ctx.restore();
-
-  if (tlMode === 'synced' && !isAnimating && hoverX !== null && hoverX > HEADER_W) {
-    const rel = (hoverX - HEADER_W) + panPx;
-    if (rel >= 0 && rel <= virtualW) {
-      const tSec = (rel / virtualW) * totalSec;
-      ctx.strokeStyle = '#10B981'; ctx.lineWidth = 1.2; ctx.setLineDash([4, 3]);
-      ctx.beginPath(); ctx.moveTo(hoverX, 0); ctx.lineTo(hoverX, H); ctx.stroke(); ctx.setLineDash([]);
-      const bx = Math.min(W - 34, Math.max(HEADER_W + 34, hoverX));
-      roundRect(ctx, bx - 30, 4, 60, 17, 5);
-      ctx.fillStyle = '#DCFCE7'; ctx.fill(); ctx.strokeStyle = '#10B981'; ctx.stroke();
-      ctx.fillStyle = '#065F46'; ctx.font = '700 10px Consolas, monospace'; ctx.textAlign = 'center';
-      ctx.fillText(formatTC(tSec), bx, 16);
-    }
-  }
-  ctx.restore();
-}
-
-function drawTrackLane(tr, y1, W, secToX, isVideo) {
-  ctx.fillStyle = tr.is_muted ? '#F8FAFC' : '#FFFFFF';
-  ctx.fillRect(HEADER_W + 1, y1, W - HEADER_W, ROW_H);
-  ctx.strokeStyle = '#F1F5F9'; ctx.beginPath(); ctx.moveTo(HEADER_W, y1 + ROW_H); ctx.lineTo(W, y1 + ROW_H); ctx.stroke();
-
-  tr.clips.forEach(clip => {
-    const s = clip.cur_s !== undefined ? clip.cur_s : clip.target_s;
-    const e = clip.cur_e !== undefined ? clip.cur_e : clip.target_e;
-    const x1 = secToX(s), x2 = secToX(e);
-    if (x2 < HEADER_W + 2 || x1 > W) return;
-
-    const cx1 = Math.max(HEADER_W + 2, x1), cx2 = Math.min(W - 3, Math.max(cx1 + 5, x2));
-    const cw = cx2 - cx1, ch = ROW_H - 4, cy = y1 + 2;
-    const isSel = (selectedClip === clip), mutedLook = tr.is_muted && (clip.state || 'locked') === 'locked';
-    const isChrono = clip.sync_method === 'chrono_time';
-
-    const bg = mutedLook ? '#F1F5F9' : (isChrono ? '#F3E8FF' : tr.fill);
-    const border = isSel ? '#1E293B' : (mutedLook ? '#94A3B8' : (isChrono ? '#9333EA' : tr.stroke));
-
-    ctx.save();
-    roundRect(ctx, cx1, cy, cw, ch, 7);
-    ctx.fillStyle = bg; ctx.fill();
-    ctx.lineWidth = isSel ? 2 : 1.2;
-    if (mutedLook && !isSel) ctx.setLineDash([4, 3]);
-    ctx.strokeStyle = border; ctx.stroke(); ctx.setLineDash([]);
-    ctx.clip();
-
-    if (isVideo) {
-      ctx.fillStyle = isChrono ? '#E9D5FF' : tr.badge;
-      ctx.fillRect(cx1, cy, cw, 7);
-    } else {
-      ctx.fillStyle = border; ctx.fillRect(cx1, cy, cw, 3);
-    }
-
-    const wf = clip.wf || [];
-    if (wf.length && cw >= 10) {
-      const nBars = Math.min(wf.length, Math.max(4, Math.floor(cw / 3.6)));
-      const maxH = isVideo ? (ch - 13) : (ch - 10), baseY = cy + ch - 2, step = (cw - 4) / nBars;
-      ctx.fillStyle = mutedLook ? '#CBD5E1' : tr.wave;
-      for (let i = 0; i < nBars; i++) {
-        const amp = wf[Math.min(wf.length - 1, Math.floor((i / nBars) * wf.length))];
-        const bh = Math.max(2, amp * maxH);
-        ctx.fillRect(cx1 + 2 + i * step, baseY - bh, Math.max(1.4, step * 0.62), bh);
-      }
-    }
-
-    if (cw >= 38) {
-      const tag = isChrono ? '🕒 ' : (clip.trimmed ? '✂ ' : '');
-      ctx.fillStyle = mutedLook ? '#64748B' : (isChrono ? '#6B21A8' : tr.text);
-      ctx.font = '700 10.5px "Segoe UI", sans-serif'; ctx.textAlign = 'left';
-      ctx.fillText(tag + clip.name, cx1 + 6, cy + (isVideo ? 18 : 15));
-    }
-    ctx.restore();
-
-    if (tlMode === 'synced') hitBoxes.push({ x1: cx1, y1: cy - scrollY, x2: cx2, y2: cy + ch - scrollY, clip });
-  });
-}
-
-function drawLeftHeaders(visV, visA, topPad, ry1, totalH) {
-  ctx.fillStyle = '#F8FAFC'; ctx.fillRect(0, 0, HEADER_W, totalH);
-  ctx.strokeStyle = '#CBD5E1'; ctx.beginPath(); ctx.moveTo(HEADER_W, 0); ctx.lineTo(HEADER_W, totalH); ctx.stroke();
-  ctx.fillStyle = '#F1F5F9'; ctx.fillRect(0, ry1, HEADER_W, RULER_H);
-  ctx.strokeStyle = '#E2E8F0'; ctx.strokeRect(0, ry1, HEADER_W, RULER_H);
-  ctx.fillStyle = '#64748B'; ctx.font = '800 9.5px "Segoe UI", sans-serif'; ctx.textAlign = 'left';
-  ctx.fillText('HÌNH (V) ▲   │   ▼ TIẾNG (A)', 12, ry1 + 16);
+# ==============================================================================
+# 7. GIAO DIEN PASTEL BENTO v5.0 (NEN ZLIB+BASE64 CHONG LOI DAU NHAY BA 100%)
+# ==============================================================================
+_PASTEL_HTML_B64 = (
+    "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"
+)
+PASTEL_BENTO_HTML = zlib.decompress(base64.b64decode(_PASTEL_HTML_B64)).decode("utf-8")
+
+# ==============================================================================
+# 8. LOCAL HTTP SERVER, CLI HEADLESS MODE & CUA SO WEBVIEW2
+# ==============================================================================
+class LocalStudioHandler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        return
+
+    def _send_json(self, payload: dict, status: int = 200):
+        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        if parsed.path == "/":
+            raw = PASTEL_BENTO_HTML.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+        elif parsed.path == "/api/init":
+            st = BACKEND.serialize_project_state() if BACKEND.folder_configs else None
+            self._send_json({"settings": BACKEND.settings, "state": st})
+        elif parsed.path == "/api/status":
+            with BACKEND.lock:
+                payload = {
+                    "is_running": BACKEND.is_running,
+                    "progress": BACKEND.progress,
+                    "elapsed_sec": BACKEND.elapsed_sec,
+                    "eta_sec": BACKEND.eta_sec,
+                    "speed_mb_s": BACKEND.speed_mb_s,
+                    "status_text": BACKEND.status_text,
+                    "logs": list(BACKEND.log_lines[-150:]),
+                    "result": BACKEND.last_result,
+                }
+            self._send_json(payload)
+        else:
+            self._send_json({"error": "Not found"}, 404)
+
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        length = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
+
+        if parsed.path == "/api/browse":
+            chosen = BACKEND.browse_folder_dialog()
+            if not chosen:
+                self._send_json({"ok": False, "cancelled": True})
+                return
+            self._send_json(BACKEND.load_project_path(chosen))
+
+        elif parsed.path == "/api/load_path":
+            self._send_json(BACKEND.load_project_path(body.get("path", "")))
+
+        elif parsed.path == "/api/settings":
+            for k in ("nle", "fps", "track_layout", "broll_mode", "remove_gaps", "scratch_mode", "z_thresh"):
+                if k in body:
+                    BACKEND.settings[k] = body[k]
+            BACKEND._save_prefs()
+            state = BACKEND.serialize_project_state() if BACKEND.folder_configs else None
+            self._send_json({"ok": True, "state": state})
+
+        elif parsed.path == "/api/update_device":
+            if "master_folder" in body:
+                mf = body["master_folder"]
+                if mf == AUTO_GRAPH_MASTER or mf in BACKEND.folder_configs:
+                    BACKEND.master_folder = mf
+                    BACKEND.apply_no_external_audio_guard()
+            fname = body.get("folder")
+            if fname in BACKEND.folder_configs:
+                cfg = BACKEND.folder_configs[fname]
+                if body.get("action") == "cycle_role":
+                    cycle = ["CAM_MAIN", "CAM_SUB", "DRONE"] if cfg["has_video"] else ["MIXER", "LAV", "AMBIENT_REC"]
+                    idx = cycle.index(cfg["role"]) if cfg["role"] in cycle else 0
+                    new_role = cycle[(idx + 1) % len(cycle)]
+                    cfg["role"] = new_role
+                    cfg["audio_state"] = ROLE_DEFS[new_role]["default_audio"]
+                elif body.get("action") == "set_audio" and body.get("audio_state") in ("clean", "mute", "strip"):
+                    cfg["audio_state"] = body["audio_state"]
+            self._send_json({"ok": True, "state": BACKEND.serialize_project_state()})
+
+        elif parsed.path == "/api/start_sync":
+            self._send_json(BACKEND.start_sync_job())
+
+        elif parsed.path == "/api/open_export_dir":
+            d = BACKEND.last_export_dir or BACKEND.project_dir
+            if d and Path(d).is_dir():
+                target = str(Path(d).resolve())
+                if sys.platform == "win32":
+                    os.startfile(target)
+                elif sys.platform == "darwin":
+                    subprocess.Popen(["open", target])
+                else:
+                    subprocess.Popen(["xdg-open", target])
+            self._send_json({"ok": True})
+        else:
+            self._send_json({"error": "Not found"}, 404)
+
+def start_local_server() -> int:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+
+    server = ThreadingHTTPServer(("127.0.0.1", port), LocalStudioHandler)
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    return port
+
+def launch_edge_app_fallback(url: str):
+    if sys.platform == "win32":
+        candidates = [
+            Path(os.environ.get("ProgramFiles(x86)", "C:\\Program Files (x86)")) / "Microsoft" / "Edge" / "Application" / "msedge.exe",
+            Path(os.environ.get("ProgramFiles", "C:\\Program Files")) / "Microsoft" / "Edge" / "Application" / "msedge.exe",
+            Path(os.environ.get("ProgramFiles", "C:\\Program Files")) / "Google" / "Chrome" / "Application" / "chrome.exe",
+        ]
+        for exe in candidates:
+            if exe.is_file():
+                proc = subprocess.Popen([str(exe), f"--app={url}", "--window-size=1260,860"])
+                proc.wait()
+                return
+    webbrowser.open(url)
+    threading.Event().wait()
+
+def run_cli_headless(folder_arg: str):
+    print(f"=== AudioSync Pro {APP_VERSION} (CLI Direct Mode) ===")
+    loaded = BACKEND.load_project_path(folder_arg)
+    if not loaded.get("ok"):
+        print("LOI:", loaded.get("error"))
+        sys.exit(1)
+
+    est = loaded["state"].get("estimate") or {}
+    print(f"Thoi gian Sync uoc tinh: {est.get('estimated_label', '--')}")
+    res = BACKEND.start_sync_job(blocking=True)
+    for ln in BACKEND.log_lines:
+        print(ln)
+    if not res.get("ok"):
+        print("LOI:", BACKEND.status_text)
+        sys.exit(1)
+    print("\n" + BACKEND.status_text)
+
+def main():
+    if len(sys.argv) > 1 and Path(sys.argv[1]).exists():
+        run_cli_headless(sys.argv[1])
+        return
+
+    port = start_local_server()
+    app_url = f"http://127.0.0.1:{port}/"
+    win_title = f"AudioSync Pro {APP_VERSION} — DaVinci Resolve & Premiere Pro"
+
+    if HAS_WEBVIEW:
+        try:
+            win = webview.create_window(
+                win_title,
+                url=app_url,
+                width=1260,
+                height=860,
+                min_size=(1000, 720),
+                background_color="#F4F6FB",
+            )
+            BACKEND.main_window = win
+            webview.start()
+            return
+        except Exception:
+            pass
+
+    launch_edge_app_fallback(app_url)
+
+if __name__ == "__main__":
+    main()
